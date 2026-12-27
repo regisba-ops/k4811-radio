@@ -34,6 +34,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -60,6 +61,7 @@ public class MainActivity extends Activity {
 
     private LogoManager logoManager;
     private PresetStore presetStore;
+    private UpdateManager updateManager;
     private RadioFeature radioFeature;
     private boolean isBound = false;
 
@@ -267,6 +269,7 @@ public class MainActivity extends Activity {
 
         logoManager = new LogoManager(this);
         presetStore = new PresetStore(this);
+        updateManager = new UpdateManager(this);
 
         buildUi();
         requestStoragePermissionIfNeeded();
@@ -871,6 +874,156 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void openUpdatesDialog() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        root.setBackgroundColor(Color.parseColor("#0D1117"));
+        sv.addView(root);
+
+        final TextView tvStatus = new TextView(this);
+        tvStatus.setText("Versão instalada: v" + updateManager.getInstalledVersionName()
+                + "  •  Consultando github.com/" + UpdateManager.REPO + "...");
+        tvStatus.setTextColor(Color.parseColor("#00D4FF"));
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvStatus.setPadding(0, 0, 0, dp(8));
+        root.addView(tvStatus);
+
+        final ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setVisibility(View.GONE);
+        root.addView(pb);
+
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(listBox);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Atualizações do K4811 Rádio (GitHub)")
+                .setView(sv)
+                .setNegativeButton("Fechar", null)
+                .create();
+        dlg.show();
+
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<UpdateManager.ReleaseInfo> rels = updateManager.fetchReleases();
+                final String err = updateManager.getLastError();
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!err.isEmpty()) {
+                            tvStatus.setText(err);
+                            tvStatus.setTextColor(Color.parseColor("#FF7043"));
+                            return;
+                        }
+                        if (rels.isEmpty()) {
+                            tvStatus.setText("Nenhuma versão encontrada nos Releases do GitHub.");
+                            return;
+                        }
+                        tvStatus.setText("Versão instalada: v" + updateManager.getInstalledVersionName()
+                                + "  •  " + rels.size() + " versão(ões) no GitHub:");
+                        listBox.removeAllViews();
+                        for (final UpdateManager.ReleaseInfo rel : rels) {
+                            final boolean newer = rel.compareToInstalled > 0;
+                            final boolean cur = rel.compareToInstalled == 0;
+                            LinearLayout card = new LinearLayout(MainActivity.this);
+                            card.setOrientation(LinearLayout.VERTICAL);
+                            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                            card.setBackground(makeRoundedBg("#161B22",
+                                    newer ? "#2EE59D" : (cur ? "#00D4FF" : "#30363D"), 12, 1));
+                            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            clp.bottomMargin = dp(8);
+                            card.setLayoutParams(clp);
+
+                            TextView t1 = new TextView(MainActivity.this);
+                            String tagState = newer ? " [NOVA]" : (cur ? " [INSTALADA]" : " [ANTERIOR]");
+                            t1.setText(rel.tagName + " — " + rel.title + tagState);
+                            t1.setTextColor(newer ? Color.parseColor("#2EE59D") : Color.WHITE);
+                            t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                            t1.setTypeface(null, Typeface.BOLD);
+                            card.addView(t1);
+
+                            if (!rel.body.isEmpty()) {
+                                TextView tb = new TextView(MainActivity.this);
+                                tb.setText(rel.body);
+                                tb.setTextColor(Color.parseColor("#9CA3AF"));
+                                tb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                                tb.setPadding(0, dp(4), 0, dp(6));
+                                card.addView(tb);
+                            }
+
+                            Button bAct = makeControlBtn(
+                                    newer ? "Baixar e Atualizar (" + rel.tagName + ")"
+                                            : (cur ? "Reinstalar " + rel.tagName : "Voltar p/ " + rel.tagName),
+                                    newer ? "#2EE59D" : (cur ? "#1C2541" : "#3B2B16"),
+                                    newer ? "#0D1117" : (cur ? "#E6EDF3" : "#FFB74D"));
+                            bAct.setOnClickListener(new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    pb.setVisibility(View.VISIBLE);
+                                    pb.setProgress(0);
+                                    tvStatus.setText("Baixando " + rel.apkName + "...");
+                                    bg.execute(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            final java.io.File apk = updateManager.downloadApk(rel, new UpdateManager.DownloadProgressListener() {
+                                                @Override
+                                                public void onProgress(final int pct, long dl, long tot) {
+                                                    uiHandler.post(new Runnable() {
+                                                        @Override public void run() {
+                                                            if (pct >= 0) pb.setProgress(pct);
+                                                            tvStatus.setText("Baixando " + rel.apkName + " " + Math.max(0, pct) + "%...");
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                            final String dErr = updateManager.getLastError();
+                                            uiHandler.post(new Runnable() {
+                                                @Override public void run() {
+                                                    pb.setVisibility(View.GONE);
+                                                    if (apk == null) {
+                                                        tvStatus.setText("Erro: " + dErr);
+                                                        tvStatus.setTextColor(Color.parseColor("#FF5252"));
+                                                        return;
+                                                    }
+                                                    if (rel.compareToInstalled < 0) {
+                                                        new AlertDialog.Builder(MainActivity.this)
+                                                                .setTitle("Voltar para " + rel.tagName)
+                                                                .setMessage("APK salvo em " + apk.getAbsolutePath()
+                                                                        + "\n\nSuas estações e logos em /sdcard/K4811/radio/ permanecem salvas! Desinstale a versão atual e instale o APK na pasta Download.")
+                                                                .setPositiveButton("Desinstalar Atual", new DialogInterface.OnClickListener() {
+                                                                    @Override public void onClick(DialogInterface d, int w) { updateManager.launchUninstallCurrent(MainActivity.this); }
+                                                                })
+                                                                .setNeutralButton("Instalar Direto", new DialogInterface.OnClickListener() {
+                                                                    @Override public void onClick(DialogInterface d, int w) { updateManager.launchApkInstaller(MainActivity.this, apk); }
+                                                                })
+                                                                .setNegativeButton("Fechar", null)
+                                                                .show();
+                                                    } else if (!updateManager.canInstallPackages(MainActivity.this)) {
+                                                        Toast.makeText(MainActivity.this, "Ative 'Permitir desta fonte' e toque novamente", Toast.LENGTH_LONG).show();
+                                                        updateManager.openUnknownSourcesSettings(MainActivity.this);
+                                                    } else {
+                                                        updateManager.launchApkInstaller(MainActivity.this, apk);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                            });
+                            card.addView(bAct);
+                            listBox.addView(card);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     private void openStationOptionsDialog(final int idx) {
         if (idx < 0 || idx >= stationList.size()) return;
         final String freqDisp = stationList.get(idx);
@@ -1035,6 +1188,13 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { toggleFullScanAndLogos(); }
         });
         topBar.addView(btnScanAll);
+
+        TextView btnOta = makePill("Atualizações", "#162436", "#00D4FF", 12, true);
+        addMarginStart(btnOta, 8);
+        btnOta.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openUpdatesDialog(); }
+        });
+        topBar.addView(btnOta);
 
         root.addView(topBar);
 
