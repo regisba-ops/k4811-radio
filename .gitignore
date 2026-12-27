@@ -1,0 +1,11 @@
+# Chave privada de assinatura (NUNCA subir para o GitHub!)
+*.jks
+*.keystore
+
+# Arquivos de compilação e APKs (APKs vão nos GitHub Releases)
+build/
+*.apk
+*.idsig
+
+.DS_Store
+Thumbs.db
