@@ -900,7 +900,7 @@ public class MainActivity extends Activity {
         root.addView(listBox);
 
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Atualizações do K4811 Rádio (GitHub)")
+                .setTitle("Atualizações do RegisCar Rádio (GitHub)")
                 .setView(sv)
                 .setNegativeButton("Fechar", null)
                 .create();

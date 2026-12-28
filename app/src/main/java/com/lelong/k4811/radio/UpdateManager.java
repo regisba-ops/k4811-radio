@@ -95,7 +95,7 @@ public class UpdateManager {
                 ReleaseInfo info = new ReleaseInfo();
                 info.tagName = obj.optString("tag_name", "").trim();
                 info.title = obj.optString("name", "").trim();
-                if (info.title.isEmpty()) info.title = "K4811 Rádio " + info.tagName;
+                if (info.title.isEmpty()) info.title = "RegisCar Rádio " + info.tagName;
                 info.body = obj.optString("body", "").trim();
                 info.publishedDate = formatIsoDate(obj.optString("published_at", ""));
 

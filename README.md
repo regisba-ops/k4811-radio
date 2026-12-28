@@ -1,4 +1,4 @@
-# K4811 Rádio com Logomarcas (Lelong LE-6321 / K4811 NWD)
+# RegisCar Rádio com Logomarcas (Lelong LE-6321 / K4811 NWD)
 
 Aplicativo próprio de **Rádio FM/AM** em código aberto para centrais multimídia **Android 10 K4811 NWD (Lelong LE-6321)**, conectado diretamente ao sintonizador nativo de hardware (`com.nwd.radio.service.RadioFeature`) e integrado ao **[RegisCar Launcher](https://github.com/regisba-ops/regiscar-launcher)**.
 
