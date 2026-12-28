@@ -19,8 +19,27 @@ import java.util.Locale;
 import java.util.Set;
 
 public class PresetStore {
+    public static final String ACTION_HOME_FAVS_CHANGED = "com.regiscar.radio.HOME_FAVS_CHANGED";
+    public static final int MAX_HOME_FAVORITES = 6;
     private static final String PREFS = "k4811_presets_prefs";
+    private static final String KEY_HOME_FAVS = "home_favorites_v1";
     private final SharedPreferences prefs;
+
+    public static class HomeFavStation {
+        public final boolean isAm;
+        public final String freq;
+        public final String name;
+
+        public HomeFavStation(boolean isAm, String freq, String name) {
+            this.isAm = isAm;
+            this.freq = freq == null ? "" : freq.trim();
+            this.name = name == null ? "" : name.trim();
+        }
+
+        public String key() {
+            return (isAm ? "AM_" : "FM_") + freq;
+        }
+    }
 
     public PresetStore(Context ctx) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -28,6 +47,121 @@ public class PresetStore {
 
     private File getConfigFile() {
         return new File(Environment.getExternalStorageDirectory(), "K4811/radio/radio.config.json");
+    }
+
+    public File getHomeFavoritesFile() {
+        return new File(Environment.getExternalStorageDirectory(), "K4811/radio/home_favorites.json");
+    }
+
+    public List<HomeFavStation> loadHomeFavorites() {
+        List<HomeFavStation> list = new ArrayList<>();
+        String jsonStr = null;
+        try {
+            File f = getHomeFavoritesFile();
+            if (f.exists() && f.length() > 5) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+                jsonStr = sb.toString();
+            }
+        } catch (Exception ignored) {
+        }
+        if (jsonStr == null || jsonStr.isEmpty()) {
+            jsonStr = prefs.getString(KEY_HOME_FAVS, null);
+        }
+        if (jsonStr != null && !jsonStr.isEmpty()) {
+            try {
+                JSONObject root = new JSONObject(jsonStr);
+                JSONArray arr = root.optJSONArray("favorites");
+                if (arr != null) {
+                    Set<String> seen = new LinkedHashSet<>();
+                    for (int i = 0; i < arr.length() && list.size() < MAX_HOME_FAVORITES; i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o == null) continue;
+                        boolean am = "AM".equalsIgnoreCase(o.optString("band", "FM"));
+                        String freq = o.optString("freq", "").trim();
+                        String name = o.optString("name", "").trim();
+                        if (freq.isEmpty()) continue;
+                        String k = (am ? "AM_" : "FM_") + freq;
+                        if (seen.add(k)) {
+                            list.add(new HomeFavStation(am, freq, name));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return list;
+    }
+
+    public void saveHomeFavorites(List<HomeFavStation> favs) {
+        List<HomeFavStation> clean = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (favs != null) {
+            for (HomeFavStation h : favs) {
+                if (h == null || h.freq.isEmpty()) continue;
+                String k = h.key();
+                if (seen.add(k)) {
+                    clean.add(h);
+                    if (clean.size() >= MAX_HOME_FAVORITES) break;
+                }
+            }
+        }
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("updatedAt", System.currentTimeMillis());
+            JSONArray arr = new JSONArray();
+            for (HomeFavStation h : clean) {
+                JSONObject o = new JSONObject();
+                o.put("band", h.isAm ? "AM" : "FM");
+                o.put("freq", h.freq);
+                o.put("name", h.name);
+                arr.put(o);
+            }
+            root.put("favorites", arr);
+            String payload = root.toString(2);
+            prefs.edit().putString(KEY_HOME_FAVS, payload).apply();
+
+            File f = getHomeFavoritesFile();
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(payload.getBytes("UTF-8"));
+            fos.flush();
+            fos.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public int getHomeFavoriteSlot(boolean isAm, String freq) {
+        String key = (isAm ? "AM_" : "FM_") + (freq == null ? "" : freq.trim());
+        List<HomeFavStation> list = loadHomeFavorites();
+        for (int i = 0; i < list.size(); i++) {
+            if (key.equals(list.get(i).key())) return i + 1;
+        }
+        return 0;
+    }
+
+    public int toggleHomeFavorite(boolean isAm, String freq, String name) {
+        String cleanFreq = freq == null ? "" : freq.trim();
+        String key = (isAm ? "AM_" : "FM_") + cleanFreq;
+        List<HomeFavStation> list = loadHomeFavorites();
+        for (int i = 0; i < list.size(); i++) {
+            if (key.equals(list.get(i).key())) {
+                list.remove(i);
+                saveHomeFavorites(list);
+                return 0; // removed
+            }
+        }
+        if (list.size() >= MAX_HOME_FAVORITES) {
+            return -1; // full
+        }
+        list.add(new HomeFavStation(isAm, cleanFreq, name == null ? "" : name));
+        saveHomeFavorites(list);
+        return list.size(); // 1..6
     }
 
     public List<String> loadStationList(boolean isAm) {
