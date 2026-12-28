@@ -27,6 +27,7 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -89,6 +90,7 @@ public class MainActivity extends Activity {
     private boolean isStereoOn = true;
     private boolean hasStereoSignal = false;
     private boolean isLocOn = false;
+    private boolean isRadioMuted = false;
     private String lastAutoFetchKey = "";
 
     // Dynamic station list (unlimited stations!)
@@ -275,6 +277,12 @@ public class MainActivity extends Activity {
                         applyFrequencyUpdate(currentBand, freq, currentRdsPs);
                     }
                 }
+            } else if ("com.regiscar.radio.ACTION_NEXT".equals(act)) {
+                stepSavedStation(true);
+            } else if ("com.regiscar.radio.ACTION_PREV".equals(act)) {
+                stepSavedStation(false);
+            } else if ("com.regiscar.radio.ACTION_TOGGLE_MUTE".equals(act)) {
+                toggleRadioMute();
             }
         }
     };
@@ -447,7 +455,93 @@ public class MainActivity extends Activity {
         f.addAction("com.nwd.action.ACTION_SEND_RADIO_FREQUENCE");
         f.addAction("com.nwd.action.ACTION_SEND_RADIO_FREQUENCE_NEW");
         f.addAction("com.nwd.action.ACTION_SEND_SCAN_RADIO_FREQUENCE");
+        f.addAction("com.regiscar.radio.ACTION_NEXT");
+        f.addAction("com.regiscar.radio.ACTION_PREV");
+        f.addAction("com.regiscar.radio.ACTION_TOGGLE_MUTE");
         registerReceiver(nwdBroadcastReceiver, f);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT
+                || keyCode == KeyEvent.KEYCODE_CHANNEL_UP
+                || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            stepSavedStation(true);
+            return true;
+        } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+                || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+            stepSavedStation(false);
+            return true;
+        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+                || keyCode == KeyEvent.KEYCODE_MUTE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+            toggleRadioMute();
+            return true;
+        } else if (keyCode == KeyEvent.KEYCODE_HEADSETHOOK || keyCode == KeyEvent.KEYCODE_MENU) {
+            if (!isOnlineMode) {
+                doChangeBand();
+                Toast.makeText(this, "Volante: Banda " + getBandName(currentBand), Toast.LENGTH_SHORT).show();
+            } else {
+                stepWebStation(1);
+            }
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private void stepSavedStation(boolean forward) {
+        if (isOnlineMode) {
+            stepWebStation(forward ? 1 : -1);
+            Toast.makeText(this, forward ? "Volante: Próxima Web Rádio ⏭" : "Volante: Web Rádio Anterior ⏮", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (stationList == null || stationList.isEmpty()) {
+            stepFrequency(forward ? 1 : -1);
+            return;
+        }
+        boolean am = isAmBand(currentBand);
+        String curDisp = formatFreq(am, currentFreqRaw);
+        int curIdx = -1;
+        for (int i = 0; i < stationList.size(); i++) {
+            if (curDisp.equals(stationList.get(i))) { curIdx = i; break; }
+        }
+        int nextIdx;
+        if (curIdx < 0) {
+            nextIdx = forward ? 0 : (stationList.size() - 1);
+        } else {
+            nextIdx = (curIdx + (forward ? 1 : -1) + stationList.size()) % stationList.size();
+        }
+        String target = stationList.get(nextIdx);
+        tuneToDisplayFreq(target);
+        Toast.makeText(this, "Volante: " + target + (am ? " kHz" : " MHz"), Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleRadioMute() {
+        if (isOnlineMode) {
+            toggleWebPlayPause();
+            return;
+        }
+        isRadioMuted = !isRadioMuted;
+        try {
+            Intent m = new Intent("com.nwd.action.ACTION_SET_MUTE");
+            m.putExtra("extra_mute", isRadioMuted);
+            sendBroadcast(m);
+        } catch (Exception ignored) {}
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            isRadioMuted ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
+                } else {
+                    am.setStreamMute(AudioManager.STREAM_MUSIC, isRadioMuted);
+                }
+            }
+        } catch (Exception ignored) {}
+        Toast.makeText(this, isRadioMuted ? "Volante: Rádio Silenciado 🔇" : "Volante: Som do Rádio Ativo 🔊", Toast.LENGTH_SHORT).show();
     }
 
     private boolean isAmBand(byte band) { return band >= 3; }
