@@ -15,7 +15,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -62,8 +64,19 @@ public class MainActivity extends Activity {
     private LogoManager logoManager;
     private PresetStore presetStore;
     private UpdateManager updateManager;
+    private WebRadioManager webRadioManager;
     private RadioFeature radioFeature;
     private boolean isBound = false;
+
+    // Mode toggle: false = FM/AM Hardware, true = Online Web Radio Brasil
+    private boolean isOnlineMode = false;
+    private MediaPlayer webPlayer;
+    private boolean isWebPlaying = false;
+    private boolean isWebBuffering = false;
+    private String activeWebCategory = "top";
+    private List<WebRadioManager.WebStation> webStations = new ArrayList<>();
+    private WebRadioManager.WebStation currentWebStation = null;
+    private int currentWebIndex = -1;
 
     // Radio state
     private byte currentBand = 0; // 0=FM1,1=FM2,2=FM3,3=AM1,4=AM2
@@ -91,7 +104,12 @@ public class MainActivity extends Activity {
     private Runnable scanIdleFinishRunnable;
 
     // UI elements
-    private TextView tvBandBadge, tvStatusBadge, tvCityBtn, tvAutoLogoBtn, btnScanAll;
+    private TextView tvBandBadge, tvStatusBadge, tvCityBtn, tvAutoLogoBtn, btnBatchLogos, btnScanAll;
+    private TextView btnModeFm, btnModeWeb;
+    private LinearLayout fmHeroContainer, webHeroContainer, webCatRow;
+    private ImageView ivWebLogo;
+    private TextView tvWebLogoPlaceholder, tvWebName, tvWebSub, tvWebStatus;
+    private Button btnWebPlayPause, btnWebFav;
     private TextView tvFreqValue, tvFreqUnit, tvStationName, tvRdsText, tvLogoHint, tvListHeader;
     private ImageView ivStationLogo;
     private TextView tvLogoPlaceholder;
@@ -270,6 +288,7 @@ public class MainActivity extends Activity {
         logoManager = new LogoManager(this);
         presetStore = new PresetStore(this);
         updateManager = new UpdateManager(this);
+        webRadioManager = new WebRadioManager(this);
 
         buildUi();
         requestStoragePermissionIfNeeded();
@@ -294,11 +313,29 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        activateRadioAudioSource();
-        requestRadioAudioFocus();
-        if (radioFeature != null) {
-            try { radioFeature.setRadioBackServiceOn(true); } catch (Exception ignored) {}
+        if (isOnlineMode) {
+            activateArmMediaAudioSource();
+        } else {
+            activateRadioAudioSource();
+            if (radioFeature != null) {
+                try { radioFeature.setRadioBackServiceOn(true); } catch (Exception ignored) {}
+            }
         }
+        requestRadioAudioFocus();
+    }
+
+    private void activateArmMediaAudioSource() {
+        try {
+            Intent src = new Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE");
+            src.putExtra("extra_source_id", (byte) 0);
+            sendBroadcast(src);
+            Intent unmute = new Intent("com.nwd.action.ACTION_SET_MUTE");
+            unmute.putExtra("extra_mute", false);
+            sendBroadcast(unmute);
+            if (radioFeature != null) {
+                radioFeature.setRadioBackServiceOn(false);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void activateRadioAudioSource() {
@@ -320,6 +357,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelScanTimers();
+        stopWebPlayer();
         try { unregisterReceiver(nwdBroadcastReceiver); } catch (Exception ignored) {}
         if (isBound) {
             try { if (radioFeature != null) radioFeature.unRegistCallback(radioCallback); } catch (Exception ignored) {}
@@ -1139,14 +1177,29 @@ public class MainActivity extends Activity {
         topBar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        tvBandBadge = makePill("FM1", "#00D4FF", "#0D1117", 14, true);
+        btnModeFm = makePill("FM / AM", "#00D4FF", "#0D1117", 13, true);
+        btnModeFm.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchRadioMode(false); }
+        });
+        topBar.addView(btnModeFm);
+
+        btnModeWeb = makePill("Rádio Online", "#161B22", "#2EE59D", 13, true);
+        btnModeWeb.setBackground(makeRoundedBg("#161B22", "#2EE59D", 16, 1));
+        addMarginStart(btnModeWeb, 6);
+        btnModeWeb.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchRadioMode(true); }
+        });
+        topBar.addView(btnModeWeb);
+
+        tvBandBadge = makePill("FM1", "#132A3E", "#00D4FF", 13, true);
+        addMarginStart(tvBandBadge, 8);
         tvBandBadge.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { doChangeBand(); }
         });
         topBar.addView(tvBandBadge);
 
         tvStatusBadge = makePill("Conectando K4811...", "#1F2937", "#9CA3AF", 12, false);
-        addMarginStart(tvStatusBadge, 8);
+        addMarginStart(tvStatusBadge, 6);
         topBar.addView(tvStatusBadge);
 
         View spacer = new View(this);
@@ -1161,7 +1214,7 @@ public class MainActivity extends Activity {
         topBar.addView(tvCityBtn);
 
         tvAutoLogoBtn = makePill("Auto-Logo: ON", "#0F2F24", "#3FB950", 12, true);
-        addMarginStart(tvAutoLogoBtn, 8);
+        addMarginStart(tvAutoLogoBtn, 6);
         tvAutoLogoBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1171,8 +1224,8 @@ public class MainActivity extends Activity {
         });
         topBar.addView(tvAutoLogoBtn);
 
-        TextView btnBatchLogos = makePill("Baixar Fotos", "#1C2541", "#58A6FF", 12, true);
-        addMarginStart(btnBatchLogos, 8);
+        btnBatchLogos = makePill("Fotos", "#1C2541", "#58A6FF", 12, true);
+        addMarginStart(btnBatchLogos, 6);
         btnBatchLogos.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1181,16 +1234,15 @@ public class MainActivity extends Activity {
         });
         topBar.addView(btnBatchLogos);
 
-        // NEW PROMINENT BUTTON: Full Auto-Scan + Automatic Logos!
-        btnScanAll = makePill("Escanear Rádios + Fotos", "#FF9500", "#0D1117", 13, true);
-        addMarginStart(btnScanAll, 8);
+        btnScanAll = makePill("Escanear FM", "#FF9500", "#0D1117", 12, true);
+        addMarginStart(btnScanAll, 6);
         btnScanAll.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleFullScanAndLogos(); }
         });
         topBar.addView(btnScanAll);
 
-        TextView btnOta = makePill("Atualizações", "#162436", "#00D4FF", 12, true);
-        addMarginStart(btnOta, 8);
+        TextView btnOta = makePill("Atualizar", "#162436", "#00D4FF", 12, true);
+        addMarginStart(btnOta, 6);
         btnOta.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openUpdatesDialog(); }
         });
@@ -1198,8 +1250,9 @@ public class MainActivity extends Activity {
 
         root.addView(topBar);
 
-        // 2. CENTER HERO CARD
+        // 2. CENTER HERO CARD (FM / AM HARDWARE)
         LinearLayout hero = new LinearLayout(this);
+        fmHeroContainer = hero;
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(dp(16), dp(10), dp(16), dp(10));
@@ -1362,6 +1415,22 @@ public class MainActivity extends Activity {
         hero.addView(rightCol);
         root.addView(hero);
 
+        // 2B. WEB RADIO HERO CARD (Shown in Online Streaming Mode)
+        webHeroContainer = buildWebRadioHeroCard();
+        webHeroContainer.setVisibility(View.GONE);
+        root.addView(webHeroContainer);
+
+        // 2C. WEB RADIO CATEGORIES BAR
+        webCatRow = new LinearLayout(this);
+        webCatRow.setOrientation(LinearLayout.HORIZONTAL);
+        webCatRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams wcrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        wcrLp.bottomMargin = dp(6);
+        webCatRow.setLayoutParams(wcrLp);
+        webCatRow.setVisibility(View.GONE);
+        root.addView(webCatRow);
+
         // 3. SCROLLABLE STATIONS HEADER + DYNAMIC GRID (supports 6, 12, 18, 24, 30+ stations!)
         tvListHeader = new TextView(this);
         tvListHeader.setTextColor(Color.parseColor("#8B949E"));
@@ -1499,10 +1568,525 @@ public class MainActivity extends Activity {
             btnScanAll.setBackground(makeRoundedBg("#DA3633", "#F85149", 16, 1));
             btnScanAll.setTextColor(Color.WHITE);
         } else {
-            btnScanAll.setText("Escanear Rádios + Fotos");
+            btnScanAll.setText("Escanear FM");
             btnScanAll.setBackground(makeRoundedBg("#FF9500", "#FF9500", 16, 0));
             btnScanAll.setTextColor(Color.parseColor("#0D1117"));
         }
+    }
+
+    // =========================================================================
+    // ONLINE WEB RADIO BRASIL (STREAMING VIA INTERNET)
+    // =========================================================================
+    private LinearLayout buildWebRadioHeroCard() {
+        LinearLayout wHero = new LinearLayout(this);
+        wHero.setOrientation(LinearLayout.HORIZONTAL);
+        wHero.setGravity(Gravity.CENTER_VERTICAL);
+        wHero.setPadding(dp(16), dp(10), dp(16), dp(10));
+        wHero.setBackground(makeRoundedBg("#101D24", "#2EE59D", 16, 2));
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.92f);
+        wLp.topMargin = dp(8);
+        wLp.bottomMargin = dp(6);
+        wHero.setLayoutParams(wLp);
+
+        FrameLayout wLogoBox = new FrameLayout(this);
+        wLogoBox.setLayoutParams(new LinearLayout.LayoutParams(dp(136), dp(136)));
+        wLogoBox.setBackground(makeRoundedBg("#0D1117", "#2EE59D", 18, 2));
+        wLogoBox.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        ivWebLogo = new ImageView(this);
+        ivWebLogo.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ivWebLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        wLogoBox.addView(ivWebLogo);
+
+        tvWebLogoPlaceholder = new TextView(this);
+        tvWebLogoPlaceholder.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        tvWebLogoPlaceholder.setGravity(Gravity.CENTER);
+        tvWebLogoPlaceholder.setText("WEB\nBR");
+        tvWebLogoPlaceholder.setTextColor(Color.parseColor("#2EE59D"));
+        tvWebLogoPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        tvWebLogoPlaceholder.setTypeface(null, Typeface.BOLD);
+        wLogoBox.addView(tvWebLogoPlaceholder);
+        wHero.addView(wLogoBox);
+
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+        infoCol.setPadding(dp(18), 0, 0, 0);
+        infoCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        infoCol.setGravity(Gravity.CENTER_VERTICAL);
+
+        tvWebName = new TextView(this);
+        tvWebName.setText("Rádio Online Brasil");
+        tvWebName.setTextColor(Color.WHITE);
+        tvWebName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        tvWebName.setTypeface(null, Typeface.BOLD);
+        tvWebName.setSingleLine(true);
+        tvWebName.setEllipsize(TextUtils.TruncateAt.END);
+        infoCol.addView(tvWebName);
+
+        tvWebSub = new TextView(this);
+        tvWebSub.setText("Escolha uma categoria ou emissora abaixo para ouvir via internet");
+        tvWebSub.setTextColor(Color.parseColor("#8B9BB4"));
+        tvWebSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvWebSub.setSingleLine(true);
+        tvWebSub.setEllipsize(TextUtils.TruncateAt.END);
+        infoCol.addView(tvWebSub);
+
+        tvWebStatus = new TextView(this);
+        tvWebStatus.setText("○ Pronto para conectar");
+        tvWebStatus.setTextColor(Color.parseColor("#2EE59D"));
+        tvWebStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvWebStatus.setTypeface(null, Typeface.BOLD);
+        tvWebStatus.setPadding(0, dp(4), 0, dp(10));
+        infoCol.addView(tvWebStatus);
+
+        LinearLayout ctrls = new LinearLayout(this);
+        ctrls.setOrientation(LinearLayout.HORIZONTAL);
+        ctrls.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+
+        Button bWPrev = makeControlBtn("⏮ Anterior", "#21262D", "#FFFFFF");
+        bWPrev.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        bWPrev.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { stepWebStation(-1); } });
+
+        btnWebPlayPause = makeControlBtn("▶ Tocar", "#2EE59D", "#0D1117");
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.2f);
+        ppLp.leftMargin = dp(8);
+        btnWebPlayPause.setLayoutParams(ppLp);
+        btnWebPlayPause.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { toggleWebPlayPause(); } });
+
+        Button bWNext = makeControlBtn("Próxima ⏭", "#21262D", "#FFFFFF");
+        LinearLayout.LayoutParams nxLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        nxLp.leftMargin = dp(8);
+        bWNext.setLayoutParams(nxLp);
+        bWNext.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { stepWebStation(1); } });
+
+        btnWebFav = makeControlBtn("★ Favoritar", "#21262D", "#FF9500");
+        LinearLayout.LayoutParams fvLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        fvLp.leftMargin = dp(8);
+        btnWebFav.setLayoutParams(fvLp);
+        btnWebFav.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (currentWebStation == null) return;
+                boolean added = webRadioManager.toggleFavorite(currentWebStation);
+                Toast.makeText(MainActivity.this, added ? "Salva nas Favoritas!" : "Removida das Favoritas", Toast.LENGTH_SHORT).show();
+                updateWebHeroUi();
+                if ("fav".equals(activeWebCategory)) loadWebCategoryAsync("fav", "");
+            }
+        });
+
+        Button bWSearch = makeControlBtn("Buscar Rádio", "#1C2541", "#00D4FF");
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
+        srLp.leftMargin = dp(8);
+        bWSearch.setLayoutParams(srLp);
+        bWSearch.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openWebRadioSearchDialog(); } });
+
+        ctrls.addView(bWPrev);
+        ctrls.addView(btnWebPlayPause);
+        ctrls.addView(bWNext);
+        ctrls.addView(btnWebFav);
+        ctrls.addView(bWSearch);
+        infoCol.addView(ctrls);
+        wHero.addView(infoCol);
+        return wHero;
+    }
+
+    private void switchRadioMode(boolean online) {
+        if (isOnlineMode == online) return;
+        isOnlineMode = online;
+
+        if (isOnlineMode) {
+            activateArmMediaAudioSource();
+            btnModeFm.setBackground(makeRoundedBg("#161B22", "#30363D", 16, 1));
+            btnModeFm.setTextColor(Color.parseColor("#8B9BB4"));
+            btnModeWeb.setBackground(makeRoundedBg("#2EE59D", "#2EE59D", 16, 0));
+            btnModeWeb.setTextColor(Color.parseColor("#0D1117"));
+
+            tvBandBadge.setVisibility(View.GONE);
+            tvStatusBadge.setVisibility(View.GONE);
+            tvCityBtn.setVisibility(View.GONE);
+            tvAutoLogoBtn.setVisibility(View.GONE);
+            btnBatchLogos.setVisibility(View.GONE);
+            btnScanAll.setVisibility(View.GONE);
+
+            fmHeroContainer.setVisibility(View.GONE);
+            webHeroContainer.setVisibility(View.VISIBLE);
+            webCatRow.setVisibility(View.VISIBLE);
+            rebuildWebCategoriesBar();
+            if (webStations.isEmpty()) {
+                loadWebCategoryAsync(activeWebCategory, "");
+            } else {
+                rebuildWebStationsGrid();
+            }
+        } else {
+            stopWebPlayer();
+            activateRadioAudioSource();
+            btnModeFm.setBackground(makeRoundedBg("#00D4FF", "#00D4FF", 16, 0));
+            btnModeFm.setTextColor(Color.parseColor("#0D1117"));
+            btnModeWeb.setBackground(makeRoundedBg("#161B22", "#2EE59D", 16, 1));
+            btnModeWeb.setTextColor(Color.parseColor("#2EE59D"));
+
+            tvBandBadge.setVisibility(View.VISIBLE);
+            tvStatusBadge.setVisibility(View.VISIBLE);
+            tvCityBtn.setVisibility(View.VISIBLE);
+            tvAutoLogoBtn.setVisibility(View.VISIBLE);
+            btnBatchLogos.setVisibility(View.VISIBLE);
+            btnScanAll.setVisibility(View.VISIBLE);
+
+            fmHeroContainer.setVisibility(View.VISIBLE);
+            webHeroContainer.setVisibility(View.GONE);
+            webCatRow.setVisibility(View.GONE);
+            rebuildStationGrid();
+            refreshCurrentStationUi(false);
+        }
+    }
+
+    private void rebuildWebCategoriesBar() {
+        webCatRow.removeAllViews();
+        final String[][] cats = new String[][]{
+                {"fav", "★ Favoritas"},
+                {"top", "Top Brasil"},
+                {"sertanejo", "Sertanejo"},
+                {"poprock", "Pop / Rock"},
+                {"noticias", "Notícias"},
+                {"flashback", "Flashback"},
+                {"gospel", "Gospel"},
+                {"esportes", "Esportes"}
+        };
+        for (int i = 0; i < cats.length; i++) {
+            final String id = cats[i][0];
+            String label = cats[i][1];
+            boolean sel = id.equals(activeWebCategory);
+            TextView tv = makePill(label, sel ? "#2EE59D" : "#161B22", sel ? "#0D1117" : "#E6EDF3", 12, true);
+            if (!sel) tv.setBackground(makeRoundedBg("#161B22", "#30363D", 14, 1));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i > 0) lp.leftMargin = dp(6);
+            tv.setLayoutParams(lp);
+            tv.setGravity(Gravity.CENTER);
+            tv.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    activeWebCategory = id;
+                    rebuildWebCategoriesBar();
+                    loadWebCategoryAsync(id, "");
+                }
+            });
+            webCatRow.addView(tv);
+        }
+    }
+
+    private void loadWebCategoryAsync(final String catId, final String query) {
+        // Show curated stations INSTANTLY (0ms) so the grid is never blank, then enrich online!
+        if (!"search".equals(catId)) {
+            webStations = webRadioManager.getCuratedStationsForCategory(catId);
+            rebuildWebStationsGrid();
+        } else {
+            stationGridContainer.removeAllViews();
+        }
+        tvListHeader.setText("Web Rádios Brasil (" + webStations.size() + ") — sincronizando catálogo online...");
+        bg.execute(new Runnable() {
+            @Override public void run() {
+                final List<WebRadioManager.WebStation> fetched = webRadioManager.fetchCategoryStations(catId, query);
+                uiHandler.post(new Runnable() {
+                    @Override public void run() {
+                        if (!isOnlineMode) return;
+                        if (fetched != null && !fetched.isEmpty()) {
+                            webStations = fetched;
+                        }
+                        rebuildWebStationsGrid();
+                        fetchWebLogosInBackground(webStations);
+                    }
+                });
+            }
+        });
+    }
+
+    private void fetchWebLogosInBackground(final List<WebRadioManager.WebStation> list) {
+        bg.execute(new Runnable() {
+            @Override public void run() {
+                int loaded = 0;
+                for (int i = 0; i < Math.min(24, list.size()); i++) {
+                    WebRadioManager.WebStation s = list.get(i);
+                    if (webRadioManager.getCachedLogoOnly(s) == null && !TextUtils.isEmpty(s.favicon)) {
+                        if (webRadioManager.loadOrDownloadLogo(s) != null) {
+                            loaded++;
+                            if (loaded % 4 == 0) {
+                                uiHandler.post(new Runnable() {
+                                    @Override public void run() {
+                                        if (isOnlineMode) {
+                                            rebuildWebStationsGrid();
+                                            updateWebHeroUi();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                if (loaded > 0) {
+                    uiHandler.post(new Runnable() {
+                        @Override public void run() {
+                            if (isOnlineMode) {
+                                rebuildWebStationsGrid();
+                                updateWebHeroUi();
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void rebuildWebStationsGrid() {
+        if (!isOnlineMode) return;
+        stationGridContainer.removeAllViews();
+        int total = webStations.size();
+        tvListHeader.setText("Web Rádios Brasil (" + total + ") — toque para ouvir ao vivo • segure para favoritar");
+
+        if (total == 0) {
+            TextView emp = new TextView(this);
+            emp.setText("Nenhuma rádio encontrada. Verifique a conexão Wi-Fi/4G ou tente outra busca.");
+            emp.setTextColor(Color.parseColor("#8B949E"));
+            emp.setPadding(dp(12), dp(20), dp(12), dp(12));
+            stationGridContainer.addView(emp);
+            return;
+        }
+
+        int cols = 4;
+        int rows = (total + cols - 1) / cols;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(76));
+            if (r > 0) rlp.topMargin = dp(8);
+            row.setLayoutParams(rlp);
+
+            for (int c = 0; c < cols; c++) {
+                final int idx = r * cols + c;
+                if (idx >= total) {
+                    View sp = new View(this);
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                    if (c > 0) slp.leftMargin = dp(8);
+                    sp.setLayoutParams(slp);
+                    row.addView(sp);
+                    continue;
+                }
+
+                final WebRadioManager.WebStation st = webStations.get(idx);
+                boolean active = (currentWebStation != null && currentWebStation.streamUrl.equals(st.streamUrl));
+                boolean fav = webRadioManager.isFavorite(st);
+                Bitmap bmp = webRadioManager.getCachedLogoOnly(st);
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(8), dp(6), dp(8), dp(6));
+                card.setBackground(makeRoundedBg(
+                        active ? "#0F2D24" : "#161B22",
+                        active ? "#2EE59D" : "#26303D",
+                        12, active ? 2 : 1));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (c > 0) clp.leftMargin = dp(8);
+                card.setLayoutParams(clp);
+
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    iv.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+                    iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    iv.setImageBitmap(bmp);
+                    card.addView(iv);
+                } else {
+                    TextView bdg = new TextView(this);
+                    bdg.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+                    bdg.setGravity(Gravity.CENTER);
+                    bdg.setText("WEB");
+                    bdg.setTextColor(Color.parseColor("#2EE59D"));
+                    bdg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    bdg.setTypeface(null, Typeface.BOLD);
+                    bdg.setBackground(makeRoundedBg("#0D1117", "#2EE59D", 10, 1));
+                    card.addView(bdg);
+                }
+
+                LinearLayout tc = new LinearLayout(this);
+                tc.setOrientation(LinearLayout.VERTICAL);
+                tc.setPadding(dp(8), 0, 0, 0);
+                tc.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView t1 = new TextView(this);
+                t1.setText((fav ? "★ " : "") + st.name);
+                t1.setTextColor(active ? Color.parseColor("#2EE59D") : Color.WHITE);
+                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                t1.setTypeface(null, Typeface.BOLD);
+                t1.setSingleLine(true);
+                t1.setEllipsize(TextUtils.TruncateAt.END);
+
+                TextView t2 = new TextView(this);
+                t2.setText(st.getSubtitle());
+                t2.setTextColor(Color.parseColor("#8B949E"));
+                t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                t2.setSingleLine(true);
+                t2.setEllipsize(TextUtils.TruncateAt.END);
+
+                tc.addView(t1);
+                tc.addView(t2);
+                card.addView(tc);
+
+                card.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { playWebStation(st, idx); }
+                });
+                card.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        boolean added = webRadioManager.toggleFavorite(st);
+                        Toast.makeText(MainActivity.this, (added ? "Favoritada: " : "Removida: ") + st.name, Toast.LENGTH_SHORT).show();
+                        rebuildWebStationsGrid();
+                        updateWebHeroUi();
+                        return true;
+                    }
+                });
+                row.addView(card);
+            }
+            stationGridContainer.addView(row);
+        }
+    }
+
+    private void playWebStation(final WebRadioManager.WebStation st, int idx) {
+        if (st == null || TextUtils.isEmpty(st.streamUrl)) return;
+        stopWebPlayer();
+        activateArmMediaAudioSource();
+        requestRadioAudioFocus();
+
+        currentWebStation = st;
+        currentWebIndex = idx;
+        isWebBuffering = true;
+        isWebPlaying = false;
+        updateWebHeroUi();
+        rebuildWebStationsGrid();
+
+        try {
+            webPlayer = new MediaPlayer();
+            if (Build.VERSION.SDK_INT >= 21) {
+                webPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build());
+            } else {
+                webPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            }
+            webPlayer.setDataSource(st.streamUrl);
+            webPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer mp) {
+                    isWebBuffering = false;
+                    isWebPlaying = true;
+                    mp.start();
+                    updateWebHeroUi();
+                }
+            });
+            webPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer mp, int what, int extra) {
+                    isWebBuffering = false;
+                    isWebPlaying = false;
+                    tvWebStatus.setText("⚠ Emissora fora do ar agora — tente outra da lista");
+                    tvWebStatus.setTextColor(Color.parseColor("#FF7043"));
+                    updateWebHeroUi();
+                    return true;
+                }
+            });
+            webPlayer.prepareAsync();
+        } catch (Exception e) {
+            isWebBuffering = false;
+            tvWebStatus.setText("Erro ao conectar stream: " + e.getMessage());
+            tvWebStatus.setTextColor(Color.parseColor("#FF5252"));
+        }
+    }
+
+    private void stopWebPlayer() {
+        isWebPlaying = false;
+        isWebBuffering = false;
+        if (webPlayer != null) {
+            try { webPlayer.stop(); } catch (Exception ignored) {}
+            try { webPlayer.release(); } catch (Exception ignored) {}
+            webPlayer = null;
+        }
+    }
+
+    private void toggleWebPlayPause() {
+        if (currentWebStation == null) {
+            if (!webStations.isEmpty()) playWebStation(webStations.get(0), 0);
+            return;
+        }
+        if (isWebPlaying || isWebBuffering) {
+            stopWebPlayer();
+            updateWebHeroUi();
+        } else {
+            playWebStation(currentWebStation, Math.max(0, currentWebIndex));
+        }
+    }
+
+    private void stepWebStation(int dir) {
+        if (webStations.isEmpty()) return;
+        int next = (currentWebIndex < 0) ? 0 : (currentWebIndex + dir + webStations.size()) % webStations.size();
+        playWebStation(webStations.get(next), next);
+    }
+
+    private void updateWebHeroUi() {
+        if (tvWebName == null) return;
+        if (currentWebStation == null) {
+            tvWebName.setText("Rádio Online Brasil");
+            tvWebSub.setText("Toque em qualquer emissora abaixo para ouvir pela internet");
+            tvWebStatus.setText("○ Pronto para conectar");
+            tvWebStatus.setTextColor(Color.parseColor("#8B9BB4"));
+            btnWebPlayPause.setText("▶ Tocar");
+            return;
+        }
+        tvWebName.setText(currentWebStation.name);
+        tvWebSub.setText(currentWebStation.getSubtitle());
+        if (isWebBuffering) {
+            tvWebStatus.setText("◌ Conectando stream ao vivo...");
+            tvWebStatus.setTextColor(Color.parseColor("#FF9500"));
+            btnWebPlayPause.setText("⏹ Parar");
+        } else if (isWebPlaying) {
+            tvWebStatus.setText("● AO VIVO — Tocando em streaming HD");
+            tvWebStatus.setTextColor(Color.parseColor("#2EE59D"));
+            btnWebPlayPause.setText("⏸ Pausar");
+        } else {
+            tvWebStatus.setText("⏸ Pausado");
+            tvWebStatus.setTextColor(Color.parseColor("#8B9BB4"));
+            btnWebPlayPause.setText("▶ Tocar");
+        }
+        boolean fav = webRadioManager.isFavorite(currentWebStation);
+        btnWebFav.setText(fav ? "★ Favorita" : "☆ Favoritar");
+
+        Bitmap bmp = webRadioManager.getCachedLogoOnly(currentWebStation);
+        if (bmp != null) {
+            ivWebLogo.setImageBitmap(bmp);
+            ivWebLogo.setVisibility(View.VISIBLE);
+            tvWebLogoPlaceholder.setVisibility(View.GONE);
+        } else {
+            ivWebLogo.setVisibility(View.GONE);
+            tvWebLogoPlaceholder.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void openWebRadioSearchDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("Ex: Jovem Pan, Antena 1, CBN, Sertanejo, Goiânia");
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("Buscar Web Rádio no Brasil")
+                .setView(input)
+                .setPositiveButton("Buscar", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String q = input.getText().toString().trim();
+                        if (!q.isEmpty()) {
+                            activeWebCategory = "search";
+                            rebuildWebCategoriesBar();
+                            loadWebCategoryAsync("search", q);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     private void updateStatusBadge() {
