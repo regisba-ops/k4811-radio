@@ -388,11 +388,17 @@ public class MainActivity extends Activity {
 
     private void requestStoragePermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 23) {
+            List<String> req = new ArrayList<>();
             if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                }, 101);
+                req.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+                req.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            }
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                req.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                req.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            }
+            if (!req.isEmpty()) {
+                requestPermissions(req.toArray(new String[0]), 101);
             }
         }
     }
@@ -402,6 +408,14 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         loadStationsForCurrentBand();
         refreshCurrentStationUi(false);
+        bg.execute(new Runnable() {
+            @Override public void run() {
+                logoManager.detectLocationIfEmpty();
+                uiHandler.post(new Runnable() {
+                    @Override public void run() { updateCityBadge(); }
+                });
+            }
+        });
     }
 
     private void requestRadioAudioFocus() {
@@ -870,23 +884,30 @@ public class MainActivity extends Activity {
 
     private void openManualNameSearchDialog(final String key, final String freqDisp) {
         final EditText input = new EditText(this);
-        input.setHint("Ex: Jovem Pan, CBN, Antena 1, Interativa");
+        input.setHint("Ex: Difusora Itapetininga, Jovem Pan, Clube FM, CBN");
         input.setInputType(InputType.TYPE_CLASS_TEXT);
+        String saved = logoManager.getSavedStationName(key);
+        if (!TextUtils.isEmpty(saved)) input.setText(saved);
         new AlertDialog.Builder(this)
-                .setTitle("Buscar emissora por nome (" + freqDisp + ")")
+                .setTitle("Pesquisar logomarca por nome (" + freqDisp + ")")
                 .setView(input)
-                .setPositiveButton("Buscar", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Pesquisar", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         final String q = input.getText().toString().trim();
                         if (q.isEmpty()) return;
+                        Toast.makeText(MainActivity.this, "Pesquisando logomarcas de '" + q + "' na internet...", Toast.LENGTH_SHORT).show();
                         bg.execute(new Runnable() {
                             @Override
                             public void run() {
                                 final List<LogoManager.StationCandidate> candidates =
-                                        logoManager.searchCandidatesOnline(isAmBand(currentBand), freqDisp, q);
+                                        logoManager.searchLogosByNameOnline(q, freqDisp);
                                 for (int i = 0; i < Math.min(8, candidates.size()); i++) {
-                                    candidates.get(i).preview = logoManager.downloadBitmap(candidates.get(i).favicon);
+                                    LogoManager.StationCandidate c = candidates.get(i);
+                                    c.preview = logoManager.downloadBitmap(c.favicon);
+                                    if (c.preview == null && !TextUtils.isEmpty(c.fallbackUrl)) {
+                                        c.preview = logoManager.downloadBitmap(c.fallbackUrl);
+                                    }
                                 }
                                 uiHandler.post(new Runnable() {
                                     @Override
@@ -906,30 +927,522 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(8));
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+
+        String src = logoManager.getLocationSource();
+        final TextView tvSrcInfo = new TextView(this);
+        if ("IP".equals(src)) {
+            tvSrcInfo.setText("⚠ Origem atual: IP da operadora (pode cair em outro estado!). Use o GPS ou informe sua cidade e estado abaixo:");
+            tvSrcInfo.setTextColor(Color.parseColor("#FFB74D"));
+        } else if ("GPS".equals(src)) {
+            tvSrcInfo.setText("✓ Origem atual: GPS real da central (busca prioriza rádios próximas e bloqueia outros estados).");
+            tvSrcInfo.setTextColor(Color.parseColor("#3FB950"));
+        } else {
+            tvSrcInfo.setText("Defina sua cidade e estado (UF ou nome completo) para buscar apenas rádios da sua região:");
+            tvSrcInfo.setTextColor(Color.parseColor("#8B949E"));
+        }
+        tvSrcInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvSrcInfo.setPadding(0, 0, 0, dp(10));
+        box.addView(tvSrcInfo);
 
         final EditText etCity = new EditText(this);
-        etCity.setHint("Cidade (ex: Goiânia, São Paulo)");
+        etCity.setHint("Cidade (ex: Itapetininga, Goiânia, Sorocaba)");
         etCity.setText(logoManager.getCity());
+        etCity.setTextColor(Color.WHITE);
+        etCity.setHintTextColor(Color.parseColor("#6E7681"));
+        etCity.setSingleLine(true);
+        etCity.setPadding(dp(12), dp(8), dp(12), dp(8));
+        etCity.setBackground(makeRoundedBg("#161B22", "#30363D", 10, 1));
+
         final EditText etState = new EditText(this);
-        etState.setHint("Estado (ex: Goiás, São Paulo)");
+        etState.setHint("Estado ou UF (ex: SP, São Paulo, GO, MG)");
         etState.setText(logoManager.getState());
+        etState.setTextColor(Color.WHITE);
+        etState.setHintTextColor(Color.parseColor("#6E7681"));
+        etState.setSingleLine(true);
+        etState.setPadding(dp(12), dp(8), dp(12), dp(8));
+        etState.setBackground(makeRoundedBg("#161B22", "#30363D", 10, 1));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(8);
+        stLp.bottomMargin = dp(10);
+        etState.setLayoutParams(stLp);
+
+        Button btnGpsNow = makeControlBtn("📍 Detectar Minha Cidade pelo GPS Agora", "#132A3E", "#00D4FF");
+        btnGpsNow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                tvSrcInfo.setText("Consultando GPS da central...");
+                tvSrcInfo.setTextColor(Color.parseColor("#00D4FF"));
+                bg.execute(new Runnable() {
+                    @Override public void run() {
+                        final boolean ok = logoManager.detectLocationFromGps();
+                        uiHandler.post(new Runnable() {
+                            @Override public void run() {
+                                if (ok) {
+                                    etCity.setText(logoManager.getCity());
+                                    etState.setText(logoManager.getState());
+                                    tvSrcInfo.setText("✓ GPS detectou: " + logoManager.getCity() + " - " + logoManager.getState());
+                                    tvSrcInfo.setTextColor(Color.parseColor("#3FB950"));
+                                    updateCityBadge();
+                                } else {
+                                    tvSrcInfo.setText("GPS sem sinal ainda — digite sua cidade e estado acima manualmente.");
+                                    tvSrcInfo.setTextColor(Color.parseColor("#FFB74D"));
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
         box.addView(etCity);
         box.addView(etState);
+        box.addView(btnGpsNow);
 
         new AlertDialog.Builder(this)
-                .setTitle("Sua Cidade / Estado (para priorizar logos locais)")
+                .setTitle("Sua Cidade / Estado (Filtro Regional de Rádios)")
                 .setView(box)
-                .setPositiveButton("Salvar", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Salvar Cidade", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         logoManager.setLocation(etCity.getText().toString(), etState.getText().toString());
                         updateCityBadge();
                         lastAutoFetchKey = "";
-                        Toast.makeText(MainActivity.this, "Localização salva!", Toast.LENGTH_SHORT).show();
+                        bg.execute(new Runnable() {
+                            @Override public void run() { logoManager.geocodeManualCityInPlace(); }
+                        });
+                        Toast.makeText(MainActivity.this,
+                                "Localização salva: " + logoManager.getCity() + " - " + logoManager.getState(),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Salvar + Limpar Logos Antigas", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        logoManager.setLocation(etCity.getText().toString(), etState.getText().toString());
+                        logoManager.clearAllLogosAndNames();
+                        updateCityBadge();
+                        lastAutoFetchKey = "";
+                        rebuildStationGrid();
+                        refreshCurrentStationUi(false);
+                        notifyLauncherHomeFavsChanged();
+                        Toast.makeText(MainActivity.this,
+                                "Logos antigas limpas! Buscando rádios de " + logoManager.getCity() + " - " + logoManager.getState() + "...",
+                                Toast.LENGTH_LONG).show();
+                        bg.execute(new Runnable() {
+                            @Override public void run() {
+                                logoManager.geocodeManualCityInPlace();
+                                uiHandler.post(new Runnable() {
+                                    @Override public void run() {
+                                        batchDownloadLogosForList(new ArrayList<>(stationList), isAmBand(currentBand));
+                                    }
+                                });
+                            }
+                        });
                     }
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
+    }
+
+    /**
+     * Complete manual Radio Station Registration / Editor dialog:
+     * Lets the user enter frequency + custom station name, search online for matching logos by that name
+     * (Radio-Browser + Bing Images + Wikimedia), preview & pick the logo, and optionally pin to the 6 Home Favorites!
+     */
+    private void openRegisterOrEditStationDialog(boolean initAm, String initFreq, String initName, final boolean isEditMode) {
+        final boolean[] selAm = new boolean[]{initAm};
+        final String origKey = !TextUtils.isEmpty(initFreq) ? LogoManager.makeKey(initAm, initFreq) : "";
+        final Bitmap[] selectedBmp = new Bitmap[]{!TextUtils.isEmpty(origKey) ? logoManager.loadLocalLogo(origKey) : null};
+        final boolean[] clearLogoRequested = new boolean[]{false};
+        final boolean[] pinToHome = new boolean[]{
+                !TextUtils.isEmpty(initFreq) && presetStore.getHomeFavoriteSlot(initAm, initFreq) > 0
+        };
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        root.setBackgroundColor(Color.parseColor("#0D1117"));
+        sv.addView(root);
+
+        // Top row: Logo preview box (left) + Band / Frequency / Name inputs (right)
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.bottomMargin = dp(10);
+        topRow.setLayoutParams(trLp);
+
+        LinearLayout previewCol = new LinearLayout(this);
+        previewCol.setOrientation(LinearLayout.VERTICAL);
+        previewCol.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        FrameLayout logoPrevBox = new FrameLayout(this);
+        logoPrevBox.setLayoutParams(new LinearLayout.LayoutParams(dp(96), dp(96)));
+        logoPrevBox.setBackground(makeRoundedBg("#161B22", "#00D4FF", 14, 2));
+        logoPrevBox.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        final ImageView ivPrev = new ImageView(this);
+        ivPrev.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ivPrev.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logoPrevBox.addView(ivPrev);
+
+        final TextView tvPrevPh = new TextView(this);
+        tvPrevPh.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        tvPrevPh.setGravity(Gravity.CENTER);
+        tvPrevPh.setText("Sem\nLogo");
+        tvPrevPh.setTextColor(Color.parseColor("#8B949E"));
+        tvPrevPh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvPrevPh.setTypeface(null, Typeface.BOLD);
+        logoPrevBox.addView(tvPrevPh);
+        previewCol.addView(logoPrevBox);
+
+        final TextView btnClearLogo = makePill("Limpar Logo", "#2D1B1B", "#F85149", 10, true);
+        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clLp.topMargin = dp(6);
+        btnClearLogo.setLayoutParams(clLp);
+        previewCol.addView(btnClearLogo);
+        topRow.addView(previewCol);
+
+        final Runnable refreshPreview = new Runnable() {
+            @Override public void run() {
+                if (selectedBmp[0] != null) {
+                    ivPrev.setImageBitmap(selectedBmp[0]);
+                    ivPrev.setVisibility(View.VISIBLE);
+                    tvPrevPh.setVisibility(View.GONE);
+                    btnClearLogo.setVisibility(View.VISIBLE);
+                } else {
+                    ivPrev.setImageBitmap(null);
+                    ivPrev.setVisibility(View.GONE);
+                    tvPrevPh.setVisibility(View.VISIBLE);
+                    btnClearLogo.setVisibility(View.INVISIBLE);
+                }
+            }
+        };
+        refreshPreview.run();
+
+        btnClearLogo.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                selectedBmp[0] = null;
+                clearLogoRequested[0] = true;
+                refreshPreview.run();
+            }
+        });
+
+        LinearLayout formCol = new LinearLayout(this);
+        formCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        fcLp.leftMargin = dp(14);
+        formCol.setLayoutParams(fcLp);
+
+        // Band + Frequency row
+        LinearLayout bfRow = new LinearLayout(this);
+        bfRow.setOrientation(LinearLayout.HORIZONTAL);
+        bfRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final Button bFm = makeControlBtn("FM (MHz)", !selAm[0] ? "#00D4FF" : "#161B22", !selAm[0] ? "#0D1117" : "#8B949E");
+        final Button bAm = makeControlBtn("AM (kHz)", selAm[0] ? "#00D4FF" : "#161B22", selAm[0] ? "#0D1117" : "#8B949E");
+        bFm.setLayoutParams(new LinearLayout.LayoutParams(dp(96), dp(40)));
+        LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(dp(96), dp(40));
+        amLp.leftMargin = dp(6);
+        bAm.setLayoutParams(amLp);
+
+        final EditText etFreq = new EditText(this);
+        etFreq.setHint(selAm[0] ? "Frequência AM (ex: 820)" : "Frequência FM (ex: 90.1)");
+        etFreq.setText(initFreq == null ? "" : initFreq);
+        etFreq.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        etFreq.setTextColor(Color.WHITE);
+        etFreq.setHintTextColor(Color.parseColor("#6E7681"));
+        etFreq.setSingleLine(true);
+        etFreq.setPadding(dp(12), dp(8), dp(12), dp(8));
+        etFreq.setBackground(makeRoundedBg("#161B22", "#30363D", 10, 1));
+        LinearLayout.LayoutParams efLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        efLp.leftMargin = dp(8);
+        etFreq.setLayoutParams(efLp);
+
+        View.OnClickListener bandClick = new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                selAm[0] = (v == bAm);
+                bFm.setBackground(makeRoundedBg(!selAm[0] ? "#00D4FF" : "#161B22", "#30363D", 10, 1));
+                bFm.setTextColor(Color.parseColor(!selAm[0] ? "#0D1117" : "#8B949E"));
+                bAm.setBackground(makeRoundedBg(selAm[0] ? "#00D4FF" : "#161B22", "#30363D", 10, 1));
+                bAm.setTextColor(Color.parseColor(selAm[0] ? "#0D1117" : "#8B949E"));
+                etFreq.setHint(selAm[0] ? "Frequência AM (ex: 820)" : "Frequência FM (ex: 90.1)");
+            }
+        };
+        bFm.setOnClickListener(bandClick);
+        bAm.setOnClickListener(bandClick);
+
+        bfRow.addView(bFm);
+        bfRow.addView(bAm);
+        bfRow.addView(etFreq);
+        formCol.addView(bfRow);
+
+        // Station Name input + Pin Home toggle
+        final EditText etName = new EditText(this);
+        etName.setHint("Nome da rádio (ex: Difusora Itapetininga, Clube FM, Jovem Pan)");
+        etName.setText(initName == null ? "" : initName);
+        etName.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        etName.setTextColor(Color.WHITE);
+        etName.setHintTextColor(Color.parseColor("#6E7681"));
+        etName.setSingleLine(true);
+        etName.setPadding(dp(12), dp(8), dp(12), dp(8));
+        etName.setBackground(makeRoundedBg("#161B22", "#30363D", 10, 1));
+        LinearLayout.LayoutParams enLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        enLp.topMargin = dp(8);
+        etName.setLayoutParams(enLp);
+        formCol.addView(etName);
+
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        optRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams orLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        orLp.topMargin = dp(8);
+        optRow.setLayoutParams(orLp);
+
+        Button btnSearchLogos = makeControlBtn("🔍 Pesquisar Logomarcas pelo Nome", "#1C2541", "#00D4FF");
+        btnSearchLogos.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f));
+
+        final Button btnPinHome = makeControlBtn(
+                pinToHome[0] ? "★ Na Tela Principal (ON)" : "☆ Fixar na Tela Principal",
+                pinToHome[0] ? "#3B2B16" : "#161B22",
+                pinToHome[0] ? "#FFB74D" : "#8B949E");
+        LinearLayout.LayoutParams phLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        phLp.leftMargin = dp(8);
+        btnPinHome.setLayoutParams(phLp);
+        btnPinHome.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pinToHome[0] = !pinToHome[0];
+                btnPinHome.setText(pinToHome[0] ? "★ Na Tela Principal (ON)" : "☆ Fixar na Tela Principal");
+                btnPinHome.setBackground(makeRoundedBg(pinToHome[0] ? "#3B2B16" : "#161B22",
+                        pinToHome[0] ? "#FFB74D" : "#30363D", 10, 1));
+                btnPinHome.setTextColor(Color.parseColor(pinToHome[0] ? "#FFB74D" : "#8B949E"));
+            }
+        });
+
+        optRow.addView(btnSearchLogos);
+        optRow.addView(btnPinHome);
+        formCol.addView(optRow);
+        topRow.addView(formCol);
+        root.addView(topRow);
+
+        // Search status + Logo Results Grid
+        final TextView tvSearchStatus = new TextView(this);
+        tvSearchStatus.setText("Digite o nome da rádio acima e toque em 'Pesquisar Logomarcas pelo Nome' para vincular um ícone oficial.");
+        tvSearchStatus.setTextColor(Color.parseColor("#8B949E"));
+        tvSearchStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvSearchStatus.setPadding(0, 0, 0, dp(8));
+        root.addView(tvSearchStatus);
+
+        final LinearLayout resultsGrid = new LinearLayout(this);
+        resultsGrid.setOrientation(LinearLayout.VERTICAL);
+        root.addView(resultsGrid);
+
+        btnSearchLogos.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String qName = etName.getText().toString().trim();
+                final String qFreq = etFreq.getText().toString().trim().replace(',', '.');
+                if (qName.length() < 2) {
+                    Toast.makeText(MainActivity.this, "Digite o nome da rádio primeiro!", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                tvSearchStatus.setText("Pesquisando logomarcas para '" + qName + "' na internet...");
+                tvSearchStatus.setTextColor(Color.parseColor("#00D4FF"));
+                resultsGrid.removeAllViews();
+
+                bg.execute(new Runnable() {
+                    @Override public void run() {
+                        final List<LogoManager.StationCandidate> found = logoManager.searchLogosByNameOnline(qName, qFreq);
+                        final List<LogoManager.StationCandidate> ready = new ArrayList<>();
+                        for (int i = 0; i < Math.min(12, found.size()); i++) {
+                            LogoManager.StationCandidate c = found.get(i);
+                            Bitmap b = logoManager.downloadBitmap(c.favicon);
+                            if (b == null && !TextUtils.isEmpty(c.fallbackUrl)) {
+                                b = logoManager.downloadBitmap(c.fallbackUrl);
+                            }
+                            if (b != null && b.getWidth() >= 32 && b.getHeight() >= 32) {
+                                c.preview = b;
+                                ready.add(c);
+                            }
+                        }
+                        uiHandler.post(new Runnable() {
+                            @Override public void run() {
+                                resultsGrid.removeAllViews();
+                                if (ready.isEmpty()) {
+                                    tvSearchStatus.setText("Nenhuma logomarca encontrada para '" + qName + "'. Tente um nome mais curto (ex: 'Difusora' ou 'Clube FM').");
+                                    tvSearchStatus.setTextColor(Color.parseColor("#FFB74D"));
+                                    return;
+                                }
+                                tvSearchStatus.setText("Encontradas " + ready.size() + " logomarca(s) — toque na imagem desejada para vincular:");
+                                tvSearchStatus.setTextColor(Color.parseColor("#3FB950"));
+
+                                int cols = 4;
+                                int rows = (ready.size() + cols - 1) / cols;
+                                for (int r = 0; r < rows; r++) {
+                                    LinearLayout row = new LinearLayout(MainActivity.this);
+                                    row.setOrientation(LinearLayout.HORIZONTAL);
+                                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT, dp(110));
+                                    if (r > 0) rlp.topMargin = dp(8);
+                                    row.setLayoutParams(rlp);
+
+                                    for (int c = 0; c < cols; c++) {
+                                        int idx = r * cols + c;
+                                        if (idx >= ready.size()) {
+                                            View sp = new View(MainActivity.this);
+                                            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                                            if (c > 0) slp.leftMargin = dp(8);
+                                            sp.setLayoutParams(slp);
+                                            row.addView(sp);
+                                            continue;
+                                        }
+                                        final LogoManager.StationCandidate cand = ready.get(idx);
+                                        LinearLayout tile = new LinearLayout(MainActivity.this);
+                                        tile.setOrientation(LinearLayout.VERTICAL);
+                                        tile.setGravity(Gravity.CENTER);
+                                        tile.setPadding(dp(6), dp(6), dp(6), dp(6));
+                                        tile.setBackground(makeRoundedBg("#161B22", "#30363D", 10, 1));
+                                        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                                        if (c > 0) tlp.leftMargin = dp(8);
+                                        tile.setLayoutParams(tlp);
+
+                                        ImageView img = new ImageView(MainActivity.this);
+                                        img.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                                        img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                                        img.setImageBitmap(cand.preview);
+                                        tile.addView(img);
+
+                                        TextView srcLbl = new TextView(MainActivity.this);
+                                        srcLbl.setText(TextUtils.isEmpty(cand.sourceLabel) ? cand.name : cand.sourceLabel);
+                                        srcLbl.setTextColor(Color.parseColor("#8B949E"));
+                                        srcLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+                                        srcLbl.setSingleLine(true);
+                                        srcLbl.setEllipsize(TextUtils.TruncateAt.END);
+                                        tile.addView(srcLbl);
+
+                                        tile.setOnClickListener(new View.OnClickListener() {
+                                            @Override public void onClick(View v) {
+                                                selectedBmp[0] = cand.preview;
+                                                clearLogoRequested[0] = false;
+                                                refreshPreview.run();
+                                                tvSearchStatus.setText("✓ Logo vinculada! Toque em 'Salvar Rádio' abaixo para confirmar.");
+                                                tvSearchStatus.setTextColor(Color.parseColor("#3FB950"));
+                                            }
+                                        });
+                                        row.addView(tile);
+                                    }
+                                    resultsGrid.addView(row);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(isEditMode ? "✎ Editar Rádio (Frequência, Nome e Logo)" : "+ Cadastrar Nova Rádio")
+                .setView(sv)
+                .setPositiveButton("Salvar Rádio", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        String rawF = etFreq.getText().toString().trim().replace(',', '.');
+                        String stName = etName.getText().toString().trim();
+                        if (rawF.isEmpty()) {
+                            Toast.makeText(MainActivity.this, "Informe o número da estação (frequência)!", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        double val;
+                        try {
+                            val = Double.parseDouble(rawF);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Frequência inválida: " + rawF, Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        boolean am = selAm[0];
+                        if (am && (val < 520 || val > 1720)) {
+                            Toast.makeText(MainActivity.this, "Frequência AM deve estar entre 520 e 1720 kHz.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (!am && (val < 87.5 || val > 108.0)) {
+                            Toast.makeText(MainActivity.this, "Frequência FM deve estar entre 87.5 e 108.0 MHz.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String freqDisp = am ? String.valueOf((int) Math.round(val)) : String.format(Locale.US, "%.1f", val);
+                        String key = LogoManager.makeKey(am, freqDisp);
+
+                        // Save station into band list
+                        List<String> list = presetStore.loadStationList(am);
+                        if (!list.contains(freqDisp)) {
+                            list.add(freqDisp);
+                            presetStore.saveStationList(am, list);
+                        }
+                        if (am == isAmBand(currentBand)) {
+                            stationList = presetStore.loadStationList(am);
+                        }
+
+                        // Save custom name & logo
+                        if (clearLogoRequested[0]) {
+                            logoManager.clearStationLogoAndName(key);
+                        }
+                        if (!TextUtils.isEmpty(stName)) {
+                            logoManager.saveStationName(key, stName);
+                        }
+                        if (selectedBmp[0] != null) {
+                            logoManager.saveLogo(key, selectedBmp[0]);
+                        }
+
+                        // Sync Home Favorites (6 slots) if toggled or if already present (updates name!)
+                        List<PresetStore.HomeFavStation> homeFavs = presetStore.loadHomeFavorites();
+                        int existingIdx = -1;
+                        for (int i = 0; i < homeFavs.size(); i++) {
+                            if (key.equals(homeFavs.get(i).key())) { existingIdx = i; break; }
+                        }
+                        if (pinToHome[0]) {
+                            PresetStore.HomeFavStation updated = new PresetStore.HomeFavStation(am, freqDisp, stName);
+                            if (existingIdx >= 0) {
+                                homeFavs.set(existingIdx, updated);
+                                presetStore.saveHomeFavorites(homeFavs);
+                            } else if (homeFavs.size() < PresetStore.MAX_HOME_FAVORITES) {
+                                homeFavs.add(updated);
+                                presetStore.saveHomeFavorites(homeFavs);
+                            } else {
+                                Toast.makeText(MainActivity.this,
+                                        "Rádio salva! (As 6 da Tela Principal já estão cheias — gerencie em ★ Home)",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        } else if (existingIdx >= 0) {
+                            homeFavs.remove(existingIdx);
+                            presetStore.saveHomeFavorites(homeFavs);
+                        }
+
+                        notifyLauncherHomeFavsChanged();
+                        updateHomeFavsBadge();
+                        rebuildStationGrid();
+                        if (am == isAmBand(currentBand)) {
+                            tuneToDisplayFreq(freqDisp);
+                        } else {
+                            refreshCurrentStationUi(false);
+                        }
+                        Toast.makeText(MainActivity.this,
+                                "Rádio salva: " + freqDisp + (TextUtils.isEmpty(stName) ? "" : " — " + stName),
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .create();
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.88f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     private void openUpdatesDialog() {
@@ -1440,10 +1953,11 @@ public class MainActivity extends Activity {
                 ? ("✕ Remover da Tela Principal (Slot #" + homeSlot + ")")
                 : "★ Fixar na Tela Principal (6 Favoritas)";
         String[] opts = new String[]{
+                "✎ Editar Rádio (Nome, Frequência e Logo Online)",
                 homeOpt,
                 "Gerenciar as 6 Rádios da Tela Principal...",
                 "Trocar logomarca pela internet",
-                "Substituir pela frequência atual (" + formatFreq(am, currentFreqRaw) + ")",
+                "✕ Limpar logo e nome desta rádio",
                 "Remover " + freqDisp + " da lista"
         };
         new AlertDialog.Builder(this)
@@ -1452,6 +1966,8 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
+                            openRegisterOrEditStationDialog(am, freqDisp, savedName, true);
+                        } else if (which == 1) {
                             int res = presetStore.toggleHomeFavorite(am, freqDisp, savedName);
                             if (res < 0) {
                                 Toast.makeText(MainActivity.this,
@@ -1467,18 +1983,17 @@ public class MainActivity extends Activity {
                                                 : ("Removida da Tela Principal: " + freqDisp),
                                         Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 1) {
-                            openHomeFavoritesDialog();
                         } else if (which == 2) {
-                            openOnlineLogoPicker(am, freqDisp, savedName);
+                            openHomeFavoritesDialog();
                         } else if (which == 3) {
-                            String curDisp = formatFreq(am, currentFreqRaw);
-                            stationList.set(idx, curDisp);
-                            presetStore.saveStationList(am, stationList);
-                            stationList = presetStore.loadStationList(am);
-                            rebuildStationGrid();
-                            Toast.makeText(MainActivity.this, "Atualizado para " + curDisp, Toast.LENGTH_SHORT).show();
+                            openOnlineLogoPicker(am, freqDisp, savedName);
                         } else if (which == 4) {
+                            logoManager.clearStationLogoAndName(key);
+                            rebuildStationGrid();
+                            refreshCurrentStationUi(false);
+                            notifyLauncherHomeFavsChanged();
+                            Toast.makeText(MainActivity.this, "Logo e nome limpos para " + freqDisp, Toast.LENGTH_SHORT).show();
+                        } else if (which == 5) {
                             stationList.remove(idx);
                             presetStore.saveStationList(am, stationList);
                             rebuildStationGrid();
@@ -1720,9 +2235,15 @@ public class MainActivity extends Activity {
         freqSpacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         freqRow.addView(freqSpacer);
 
-        Button btnSaveCur = makeControlBtn("+ Salvar", "#0F2F24", "#3FB950");
+        Button btnSaveCur = makeControlBtn("+ Cadastrar Rádio", "#0F2F24", "#3FB950");
         btnSaveCur.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { addCurrentStationToList(); }
+            @Override public void onClick(View v) {
+                boolean am = isAmBand(currentBand);
+                String curDisp = formatFreq(am, currentFreqRaw);
+                String saved = logoManager.getSavedStationName(LogoManager.makeKey(am, curDisp));
+                if (TextUtils.isEmpty(saved)) saved = currentRdsPs;
+                openRegisterOrEditStationDialog(am, curDisp, saved, false);
+            }
         });
         freqRow.addView(btnSaveCur);
 
@@ -2517,12 +3038,23 @@ public class MainActivity extends Activity {
 
     private void updateCityBadge() {
         String c = logoManager.getCity(), s = logoManager.getState();
+        String uf = LogoManager.extractBrazilianUf(s);
+        String stateShort = !TextUtils.isEmpty(uf) ? uf : s;
+        String src = logoManager.getLocationSource();
+        String prefix = "IP".equals(src) ? "⚠ " : "📍 ";
         if (!TextUtils.isEmpty(c)) {
-            tvCityBtn.setText(c + (TextUtils.isEmpty(s) ? "" : " - " + s));
-        } else if (!TextUtils.isEmpty(s)) {
-            tvCityBtn.setText(s);
+            tvCityBtn.setText(prefix + c + (TextUtils.isEmpty(stateShort) ? "" : " - " + stateShort));
+        } else if (!TextUtils.isEmpty(stateShort)) {
+            tvCityBtn.setText(prefix + stateShort);
         } else {
-            tvCityBtn.setText("Definir Cidade");
+            tvCityBtn.setText("📍 Definir Cidade");
+        }
+        if ("IP".equals(src)) {
+            tvCityBtn.setBackground(makeRoundedBg("#2E2212", "#FFB74D", 16, 1));
+            tvCityBtn.setTextColor(Color.parseColor("#FFB74D"));
+        } else {
+            tvCityBtn.setBackground(makeRoundedBg("#161B22", "#30363D", 16, 1));
+            tvCityBtn.setTextColor(Color.parseColor("#E6EDF3"));
         }
     }
 
