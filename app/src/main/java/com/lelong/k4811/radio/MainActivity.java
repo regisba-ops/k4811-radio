@@ -99,9 +99,14 @@ public class MainActivity extends Activity {
     private boolean isRadioMuted = false;
     private String lastAutoFetchKey = "";
 
-    // Dynamic station list (unlimited stations!)
+    // Dynamic station list (unlimited stations with custom user order + pagination!)
     private List<String> stationList = new ArrayList<>();
     private final List<LinearLayout> stationCards = new ArrayList<>();
+    private int currentPage = 0;
+    private int currentPageStartIdx = 0;
+    private boolean isReorderMode = false;
+    private boolean scanMergeKeepOrder = false;
+    private Toast activeStationToast;
 
     // Full Auto-Scan state
     private boolean isFullScanning = false;
@@ -114,7 +119,9 @@ public class MainActivity extends Activity {
     // UI elements
     private TextView tvBandBadge, tvStatusBadge, tvCityBtn, tvAutoLogoBtn, btnBatchLogos, btnScanAll, btnClearStations, btnHomeFavs;
     private TextView btnModeFm, btnModeWeb;
-    private LinearLayout fmHeroContainer, webHeroContainer, webCatRow;
+    private LinearLayout fmHeroContainer, webHeroContainer, webCatRow, paginationBar;
+    private Button btnPagePrev, btnPageNext, btnPageSizeCycle, btnReorderMode, btnOrderManager, btnViewModeToggle, btnDirectKeypad;
+    private TextView tvPageInfo;
     private ImageView ivWebLogo;
     private TextView tvWebLogoPlaceholder, tvWebName, tvWebSub, tvWebStatus;
     private Button btnWebPlayPause, btnWebFav;
@@ -535,7 +542,7 @@ public class MainActivity extends Activity {
         }
         String target = stationList.get(nextIdx);
         tuneToDisplayFreq(target);
-        Toast.makeText(this, "Volante: " + target + (am ? " kHz" : " MHz"), Toast.LENGTH_SHORT).show();
+        showStationInfoToast(am, target, nextIdx);
     }
 
     private void toggleRadioMute() {
@@ -624,10 +631,11 @@ public class MainActivity extends Activity {
 
     private void loadStationsForCurrentBand() {
         stationList = presetStore.loadStationList(isAmBand(currentBand));
+        currentPage = 0;
         rebuildStationGrid();
     }
 
-    // ---- FULL AUTO-SCAN + AUTOMATIC LOGOS ----
+    // ---- FULL AUTO-SCAN + AUTOMATIC LOGOS (NavRadio-style Merge vs Replace!) ----
     private void toggleFullScanAndLogos() {
         if (isFullScanning) {
             finishFullScan(true);
@@ -637,13 +645,78 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Aguardando conexão com o RadioService K4811...", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (stationList != null && !stationList.isEmpty()) {
+            openScanModeChooserDialog();
+        } else {
+            startHardwareFullScan(false);
+        }
+    }
+
+    private void openScanModeChooserDialog() {
+        boolean am = isAmBand(currentBand);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("📡 ESCANEAR RÁDIOS " + (am ? "AM" : "FM"));
+        ttl.setTextColor(Color.parseColor("#FF9500"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        ttl.setTypeface(null, Typeface.BOLD);
+        box.addView(ttl);
+
+        TextView desc = new TextView(this);
+        desc.setText("Você já possui " + stationList.size() + " emissora(s) salvas.\nComo deseja atualizar a lista após a busca?");
+        desc.setTextColor(Color.parseColor("#C9D1D9"));
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        desc.setPadding(0, dp(6), 0, dp(14));
+        box.addView(desc);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        Button btnMerge = makeControlBtn("➕ Adicionar novas (manter minha ordem atual)", "#0F2F24", "#3FB950");
+        btnMerge.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+        btnMerge.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                startHardwareFullScan(true);
+            }
+        });
+        box.addView(btnMerge);
+
+        Button btnReplace = makeControlBtn("🔄 Substituir toda a lista (nova busca limpa)", "#2B1E10", "#FF9500");
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        rlp.topMargin = dp(10);
+        btnReplace.setLayoutParams(rlp);
+        btnReplace.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                startHardwareFullScan(false);
+            }
+        });
+        box.addView(btnReplace);
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void startHardwareFullScan(boolean mergeKeepOrder) {
+        if (radioFeature == null) {
+            Toast.makeText(this, "Aguardando conexão com o RadioService K4811...", Toast.LENGTH_SHORT).show();
+            return;
+        }
         isFullScanning = true;
+        scanMergeKeepOrder = mergeKeepOrder;
         scanBandIsAm = isAmBand(currentBand);
         sawScanActiveState = false;
         scannedStations.clear();
         updateScanButtonUi();
 
-        tvLogoHint.setText("Iniciando busca automática de todas as emissoras " + (scanBandIsAm ? "AM" : "FM") + "...");
+        tvLogoHint.setText((mergeKeepOrder ? "Buscando novas emissoras (mantendo sua ordem)... " : "Iniciando busca automática de todas as emissoras ")
+                + (scanBandIsAm ? "AM" : "FM") + "...");
         Toast.makeText(this, "Buscando todas as rádios disponíveis agora...", Toast.LENGTH_SHORT).show();
 
         try {
@@ -750,17 +823,32 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Replace current band's list with all found stations and save!
-        stationList = finalFound;
-        presetStore.saveStationList(scanBandIsAm, stationList);
-        rebuildStationGrid();
-
-        // Tune to the first found station immediately
-        tuneToDisplayFreq(stationList.get(0));
-
-        // Automatically download photos/logos for ALL found stations!
-        tvLogoHint.setText("Encontradas " + stationList.size() + " rádios! Baixando fotos pela internet...");
-        Toast.makeText(this, "Encontradas " + stationList.size() + " rádios! Baixando logomarcas...", Toast.LENGTH_LONG).show();
+        if (scanMergeKeepOrder && stationList != null && !stationList.isEmpty()) {
+            // Preserve existing custom user order and append only newly found stations!
+            List<String> merged = new ArrayList<>(stationList);
+            int addedCount = 0;
+            for (String f : finalFound) {
+                if (!merged.contains(f)) {
+                    merged.add(f);
+                    addedCount++;
+                }
+            }
+            stationList = merged;
+            presetStore.saveStationList(scanBandIsAm, stationList);
+            rebuildStationGrid();
+            tvLogoHint.setText("Mescladas +" + addedCount + " novas rádios mantendo sua ordem! Baixando logos...");
+            Toast.makeText(this, "+" + addedCount + " novas rádios adicionadas! Use ↕ Ordenar para organizar.", Toast.LENGTH_LONG).show();
+        } else {
+            // Replace current band's list with all found stations and save!
+            stationList = finalFound;
+            currentPage = 0;
+            presetStore.saveStationList(scanBandIsAm, stationList);
+            rebuildStationGrid();
+            // Tune to the first found station immediately
+            tuneToDisplayFreq(stationList.get(0));
+            tvLogoHint.setText("Encontradas " + stationList.size() + " rádios! Toque em '↕ Ordenar' para organizar na sua ordem.");
+            Toast.makeText(this, "Encontradas " + stationList.size() + " rádios! Baixando logomarcas...", Toast.LENGTH_LONG).show();
+        }
         batchDownloadLogosForList(new ArrayList<>(stationList), scanBandIsAm);
     }
 
@@ -2196,6 +2284,10 @@ public class MainActivity extends Activity {
                 ? ("✕ Remover da Tela Principal (Slot #" + homeSlot + ")")
                 : "★ Fixar na Tela Principal (6 Favoritas)";
         String[] opts = new String[]{
+                "◀ Mover para Posição Anterior (#" + Math.max(1, idx) + ")",
+                "▶ Mover para Próxima Posição (#" + Math.min(stationList.size(), idx + 2) + ")",
+                "⬆ Colocar em 1º Lugar (#1)",
+                "↕ Organizar Ordem de Todas as Rádios...",
                 "✎ Editar Rádio (Nome, Frequência e Logo Online)",
                 homeOpt,
                 "Gerenciar as 6 Rádios da Tela Principal...",
@@ -2204,13 +2296,24 @@ public class MainActivity extends Activity {
                 "Remover " + freqDisp + " da lista"
         };
         new AlertDialog.Builder(this)
-                .setTitle("Emissora " + freqDisp + (am ? " kHz" : " MHz"))
+                .setTitle("#" + (idx + 1) + " • Emissora " + freqDisp + (am ? " kHz" : " MHz"))
                 .setItems(opts, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
-                            openRegisterOrEditStationDialog(am, freqDisp, savedName, true);
+                            if (idx > 0) moveStation(idx, idx - 1);
+                            else Toast.makeText(MainActivity.this, "Já está na 1ª posição!", Toast.LENGTH_SHORT).show();
                         } else if (which == 1) {
+                            if (idx < stationList.size() - 1) moveStation(idx, idx + 1);
+                            else Toast.makeText(MainActivity.this, "Já está na última posição!", Toast.LENGTH_SHORT).show();
+                        } else if (which == 2) {
+                            if (idx > 0) moveStation(idx, 0);
+                            else Toast.makeText(MainActivity.this, "Já está em 1º lugar!", Toast.LENGTH_SHORT).show();
+                        } else if (which == 3) {
+                            openOrderManagerDialog();
+                        } else if (which == 4) {
+                            openRegisterOrEditStationDialog(am, freqDisp, savedName, true);
+                        } else if (which == 5) {
                             int res = presetStore.toggleHomeFavorite(am, freqDisp, savedName);
                             if (res < 0) {
                                 Toast.makeText(MainActivity.this,
@@ -2226,17 +2329,17 @@ public class MainActivity extends Activity {
                                                 : ("Removida da Tela Principal: " + freqDisp),
                                         Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 2) {
+                        } else if (which == 6) {
                             openHomeFavoritesDialog();
-                        } else if (which == 3) {
+                        } else if (which == 7) {
                             openOnlineLogoPicker(am, freqDisp, savedName);
-                        } else if (which == 4) {
+                        } else if (which == 8) {
                             logoManager.clearStationLogoAndName(key);
                             rebuildStationGrid();
                             refreshCurrentStationUi(false);
                             notifyLauncherHomeFavsChanged();
                             Toast.makeText(MainActivity.this, "Logo e nome limpos para " + freqDisp, Toast.LENGTH_SHORT).show();
-                        } else if (which == 5) {
+                        } else if (which == 9) {
                             stationList.remove(idx);
                             presetStore.saveStationList(am, stationList);
                             rebuildStationGrid();
@@ -2494,6 +2597,9 @@ public class MainActivity extends Activity {
         tvFreqValue.setTextColor(Color.WHITE);
         tvFreqValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46);
         tvFreqValue.setTypeface(Typeface.DEFAULT_BOLD);
+        tvFreqValue.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDirectFrequencyKeypad(); }
+        });
         freqRow.addView(tvFreqValue);
 
         tvFreqUnit = new TextView(this);
@@ -2502,6 +2608,9 @@ public class MainActivity extends Activity {
         tvFreqUnit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         tvFreqUnit.setTypeface(null, Typeface.BOLD);
         tvFreqUnit.setPadding(dp(8), 0, 0, dp(6));
+        tvFreqUnit.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDirectFrequencyKeypad(); }
+        });
         freqRow.addView(tvFreqUnit);
 
         View freqSpacer = new View(this);
@@ -2616,12 +2725,15 @@ public class MainActivity extends Activity {
         webCatRow.setVisibility(View.GONE);
         root.addView(webCatRow);
 
-        // 3. SCROLLABLE STATIONS HEADER + DYNAMIC GRID (supports 6, 12, 18, 24, 30+ stations!)
+        // 3. PAGINATION + REORDER + NAVRADIO TOOLS BAR (Drive-Safe!)
         tvListHeader = new TextView(this);
         tvListHeader.setTextColor(Color.parseColor("#8B949E"));
         tvListHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tvListHeader.setPadding(dp(4), 0, dp(4), dp(4));
         root.addView(tvListHeader);
+
+        paginationBar = buildPaginationAndToolsBar(isPort);
+        root.addView(paginationBar);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -2644,16 +2756,233 @@ public class MainActivity extends Activity {
         updateHomeFavsBadge();
     }
 
+    private LinearLayout buildPaginationAndToolsBar(boolean isPort) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(isPort ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        bar.setBackground(makeRoundedBg("#111722", "#26303D", 12, 1));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = dp(6);
+        bar.setLayoutParams(blp);
+
+        btnPagePrev = makeControlBtn("◀ Ant.", "#1C2536", "#FFFFFF");
+        btnPagePrev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPagePrev.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int totalPages = getTotalPages();
+                if (totalPages <= 1) return;
+                currentPage = (currentPage - 1 + totalPages) % totalPages;
+                rebuildStationGrid();
+            }
+        });
+
+        tvPageInfo = new TextView(this);
+        tvPageInfo.setText("Pág. 1 / 1");
+        tvPageInfo.setTextColor(Color.parseColor("#00D4FF"));
+        tvPageInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvPageInfo.setTypeface(null, Typeface.BOLD);
+        tvPageInfo.setGravity(Gravity.CENTER);
+        tvPageInfo.setPadding(dp(12), dp(6), dp(12), dp(6));
+        tvPageInfo.setBackground(makeRoundedBg("#0D1520", "#00D4FF", 10, 1));
+        tvPageInfo.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openPagePickerDialog(); }
+        });
+
+        btnPageNext = makeControlBtn("Próx. ▶", "#1C2536", "#FFFFFF");
+        btnPageNext.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPageNext.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int totalPages = getTotalPages();
+                if (totalPages <= 1) return;
+                currentPage = (currentPage + 1) % totalPages;
+                rebuildStationGrid();
+            }
+        });
+
+        btnPageSizeCycle = makeControlBtn("📑 6/pág", "#162436", "#00D4FF");
+        btnPageSizeCycle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPageSizeCycle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int cur = presetStore.getStationsPerPage();
+                int next = (cur == 6) ? 10 : ((cur == 10) ? 12 : 6);
+                presetStore.setStationsPerPage(next);
+                currentPage = 0;
+                rebuildStationGrid();
+                Toast.makeText(MainActivity.this, "Exibindo " + next + " rádios por página", Toast.LENGTH_SHORT).show();
+            }
+        });
+        btnPageSizeCycle.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                openPageSizePickerDialog();
+                return true;
+            }
+        });
+
+        btnReorderMode = makeControlBtn("↕ Ordenar", "#21262D", "#FFB74D");
+        btnReorderMode.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnReorderMode.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                isReorderMode = !isReorderMode;
+                rebuildStationGrid();
+                Toast.makeText(MainActivity.this,
+                        isReorderMode ? "Modo Reordenar ATIVO: toque em ◀ / ▶ nos cards para mover!"
+                                : "Ordem personalizada salva!",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnOrderManager = makeControlBtn("📋 Lista Ordem", "#21262D", "#E6EDF3");
+        btnOrderManager.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnOrderManager.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openOrderManagerDialog(); }
+        });
+
+        btnViewModeToggle = makeControlBtn("⊞ Grade", "#21262D", "#58A6FF");
+        btnViewModeToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnViewModeToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean nextList = !presetStore.isListViewMode();
+                presetStore.setListViewMode(nextList);
+                rebuildStationGrid();
+            }
+        });
+
+        btnDirectKeypad = makeControlBtn("🔢 Freq.", "#1C2541", "#2EE59D");
+        btnDirectKeypad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnDirectKeypad.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDirectFrequencyKeypad(); }
+        });
+
+        int btnH = dp(44);
+        if (isPort) {
+            LinearLayout row1 = new LinearLayout(this);
+            row1.setOrientation(LinearLayout.HORIZONTAL);
+            row1.setGravity(Gravity.CENTER_VERTICAL);
+            row1.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, btnH));
+            LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            btnPagePrev.setLayoutParams(p1);
+            LinearLayout.LayoutParams pi = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
+            pi.leftMargin = dp(8);
+            tvPageInfo.setLayoutParams(pi);
+            LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            p2.leftMargin = dp(8);
+            btnPageNext.setLayoutParams(p2);
+            row1.addView(btnPagePrev);
+            row1.addView(tvPageInfo);
+            row1.addView(btnPageNext);
+            bar.addView(row1);
+
+            LinearLayout row2 = new LinearLayout(this);
+            row2.setOrientation(LinearLayout.HORIZONTAL);
+            row2.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, btnH);
+            r2lp.topMargin = dp(6);
+            row2.setLayoutParams(r2lp);
+            Button[] tools = new Button[]{btnPageSizeCycle, btnReorderMode, btnViewModeToggle, btnDirectKeypad};
+            for (int i = 0; i < tools.length; i++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (i > 0) lp.leftMargin = dp(6);
+                tools[i].setLayoutParams(lp);
+                row2.addView(tools[i]);
+            }
+            bar.addView(row2);
+        } else {
+            btnPagePrev.setLayoutParams(new LinearLayout.LayoutParams(dp(92), btnH));
+            LinearLayout.LayoutParams pi = new LinearLayout.LayoutParams(dp(116), btnH);
+            pi.leftMargin = dp(6);
+            tvPageInfo.setLayoutParams(pi);
+            LinearLayout.LayoutParams pn = new LinearLayout.LayoutParams(dp(92), btnH);
+            pn.leftMargin = dp(6);
+            btnPageNext.setLayoutParams(pn);
+
+            bar.addView(btnPagePrev);
+            bar.addView(tvPageInfo);
+            bar.addView(btnPageNext);
+
+            View sp = new View(this);
+            sp.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+            bar.addView(sp);
+
+            Button[] tools = new Button[]{btnPageSizeCycle, btnReorderMode, btnOrderManager, btnViewModeToggle, btnDirectKeypad};
+            for (int i = 0; i < tools.length; i++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, btnH);
+                if (i > 0) lp.leftMargin = dp(6);
+                tools[i].setLayoutParams(lp);
+                tools[i].setPadding(dp(12), dp(4), dp(12), dp(4));
+                bar.addView(tools[i]);
+            }
+        }
+        return bar;
+    }
+
+    private int getTotalPages() {
+        int total = stationList == null ? 0 : stationList.size();
+        int perPage = presetStore != null ? presetStore.getStationsPerPage() : 6;
+        return Math.max(1, (total + perPage - 1) / perPage);
+    }
+
+    private void updatePaginationControlsUi(int total, int perPage, int totalPages) {
+        if (paginationBar == null) return;
+        paginationBar.setVisibility(isOnlineMode ? View.GONE : View.VISIBLE);
+        if (tvPageInfo != null) {
+            tvPageInfo.setText("Pág. " + (currentPage + 1) + " / " + totalPages);
+        }
+        boolean multi = totalPages > 1;
+        if (btnPagePrev != null) {
+            btnPagePrev.setAlpha(multi ? 1.0f : 0.42f);
+            btnPagePrev.setBackground(makeRoundedBg(multi ? "#1C2536" : "#151922", multi ? "#00D4FF" : "#26303D", 10, 1));
+        }
+        if (btnPageNext != null) {
+            btnPageNext.setAlpha(multi ? 1.0f : 0.42f);
+            btnPageNext.setBackground(makeRoundedBg(multi ? "#1C2536" : "#151922", multi ? "#00D4FF" : "#26303D", 10, 1));
+        }
+        if (btnPageSizeCycle != null) {
+            btnPageSizeCycle.setText("📑 " + perPage + "/pág");
+        }
+        if (btnReorderMode != null) {
+            if (isReorderMode) {
+                btnReorderMode.setText("✓ Concluir Ordem");
+                btnReorderMode.setBackground(makeRoundedBg("#FF9500", "#FF9500", 10, 0));
+                btnReorderMode.setTextColor(Color.parseColor("#0D1117"));
+            } else {
+                btnReorderMode.setText("↕ Ordenar");
+                btnReorderMode.setBackground(makeRoundedBg("#21262D", "#FFB74D", 10, 1));
+                btnReorderMode.setTextColor(Color.parseColor("#FFB74D"));
+            }
+        }
+        if (btnViewModeToggle != null) {
+            boolean listMode = presetStore != null && presetStore.isListViewMode();
+            btnViewModeToggle.setText(listMode ? "☰ Lista" : "⊞ Grade");
+        }
+    }
+
     private void rebuildStationGrid() {
         stationGridContainer.removeAllViews();
         stationCards.clear();
         final boolean am = isAmBand(currentBand);
         String curDisp = formatFreq(am, currentFreqRaw);
         int total = stationList.size();
-        tvListHeader.setText("Emissoras " + (am ? "AM" : "FM") + " (" + total
-                + ") — toque na rádio p/ sintonizar • toque no ícone 🔍 p/ escolher logo • segure p/ opções");
+        int perPage = presetStore != null ? presetStore.getStationsPerPage() : 6;
+        boolean listMode = presetStore != null && presetStore.isListViewMode();
+        int totalPages = getTotalPages();
+        if (currentPage >= totalPages) currentPage = totalPages - 1;
+        if (currentPage < 0) currentPage = 0;
+
+        updatePaginationControlsUi(total, perPage, totalPages);
+
+        if (isReorderMode) {
+            tvListHeader.setText("↕ MODO REORDENAR ATIVO — Toque em ◀ / ▶ nos cards para mudar a posição (ordem salva automaticamente)");
+            tvListHeader.setTextColor(Color.parseColor("#FFB74D"));
+        } else {
+            tvListHeader.setText("Emissoras " + (am ? "AM" : "FM") + " (" + total + " • " + perPage + "/pág • Pág. "
+                    + (currentPage + 1) + "/" + totalPages + ") — toque p/ sintonizar • segure p/ mover/editar");
+            tvListHeader.setTextColor(Color.parseColor("#8B949E"));
+        }
 
         if (total == 0) {
+            currentPageStartIdx = 0;
             LinearLayout emptyBox = new LinearLayout(this);
             emptyBox.setOrientation(LinearLayout.VERTICAL);
             emptyBox.setGravity(Gravity.CENTER);
@@ -2707,22 +3036,66 @@ public class MainActivity extends Activity {
             return;
         }
 
-        int cols = ScreenOrientationHelper.isPortrait(this) ? 2 : 3;
-        int rows = (total + cols - 1) / cols;
+        final int startIdx = currentPage * perPage;
+        final int endIdx = Math.min(total, startIdx + perPage);
+        final int pageCount = endIdx - startIdx;
+        currentPageStartIdx = startIdx;
+
+        boolean isPort = ScreenOrientationHelper.isPortrait(this);
+        int cols;
+        int rowHeightDp;
+        int iconSizeDp;
+        int freqSp;
+        int nameSp;
+        int gapDp;
+
+        if (listMode) {
+            cols = isPort ? 1 : 2;
+            rowHeightDp = 64;
+            iconSizeDp = 46;
+            freqSp = 16;
+            nameSp = 12;
+            gapDp = 8;
+        } else if (perPage == 6) {
+            cols = isPort ? 2 : 3;
+            rowHeightDp = isPort ? 104 : 102;
+            iconSizeDp = isPort ? 54 : 60;
+            freqSp = 17;
+            nameSp = 12;
+            gapDp = 10;
+        } else if (perPage == 10) {
+            cols = isPort ? 2 : 5;
+            rowHeightDp = isPort ? 84 : 96;
+            iconSizeDp = isPort ? 46 : 44;
+            freqSp = isPort ? 15 : 14;
+            nameSp = 11;
+            gapDp = 8;
+        } else {
+            // 12 per page
+            cols = isPort ? 3 : 4;
+            rowHeightDp = isPort ? 86 : 74;
+            iconSizeDp = isPort ? 38 : 44;
+            freqSp = isPort ? 14 : 14;
+            nameSp = 10;
+            gapDp = 8;
+        }
+
+        int rows = (pageCount + cols - 1) / cols;
         for (int row = 0; row < rows; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
-            if (row > 0) rlp.topMargin = dp(10);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(rowHeightDp));
+            if (row > 0) rlp.topMargin = dp(gapDp);
             r.setLayoutParams(rlp);
 
             for (int col = 0; col < cols; col++) {
-                final int idx = row * cols + col;
-                if (idx >= total) {
+                final int localIdx = row * cols + col;
+                final int idx = startIdx + localIdx;
+                if (idx >= endIdx) {
                     View empty = new View(this);
                     LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                    if (col > 0) elp.leftMargin = dp(10);
+                    if (col > 0) elp.leftMargin = dp(gapDp);
                     empty.setLayoutParams(elp);
                     r.addView(empty);
                     continue;
@@ -2738,59 +3111,83 @@ public class MainActivity extends Activity {
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.HORIZONTAL);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(12), dp(8), dp(12), dp(8));
+                card.setPadding(dp(isReorderMode ? 6 : 10), dp(6), dp(isReorderMode ? 6 : 10), dp(6));
+                String borderHex = isReorderMode ? "#FF9500" : (active ? "#00D4FF" : (homeSlot > 0 ? "#FFB74D" : "#26303D"));
                 card.setBackground(makeRoundedBg(
-                        active ? "#132A3E" : "#161B22",
-                        active ? "#00D4FF" : (homeSlot > 0 ? "#FFB74D" : "#26303D"),
-                        14, (active || homeSlot > 0) ? 2 : 1));
+                        active ? "#132A3E" : (isReorderMode ? "#1E1A12" : "#161B22"),
+                        borderHex,
+                        14, (isReorderMode || active || homeSlot > 0) ? 2 : 1));
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                if (col > 0) clp.leftMargin = dp(10);
+                if (col > 0) clp.leftMargin = dp(gapDp);
                 card.setLayoutParams(clp);
 
-                if (bmp != null) {
-                    ImageView icon = new ImageView(this);
-                    icon.setLayoutParams(new LinearLayout.LayoutParams(dp(60), dp(60)));
-                    icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    icon.setImageBitmap(bmp);
-                    icon.setOnClickListener(new View.OnClickListener() {
+                if (isReorderMode) {
+                    Button bLeft = makeControlBtn("◀", idx > 0 ? "#2B2111" : "#151922", idx > 0 ? "#FFB74D" : "#484F58");
+                    bLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    bLeft.setPadding(0, 0, 0, 0);
+                    bLeft.setLayoutParams(new LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.MATCH_PARENT));
+                    bLeft.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {
-                            openOnlineLogoPicker(am, freqDisp, name);
+                            if (idx > 0) moveStation(idx, idx - 1);
                         }
                     });
-                    card.addView(icon);
-                } else {
-                    TextView missingIcon = new TextView(this);
-                    missingIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
-                    missingIcon.setGravity(Gravity.CENTER);
-                    missingIcon.setText("🔍\nLogo");
-                    missingIcon.setTextColor(Color.parseColor("#00D4FF"));
-                    missingIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-                    missingIcon.setTypeface(null, Typeface.BOLD);
-                    missingIcon.setBackground(makeRoundedBg("#102130", "#00D4FF", 10, 1));
-                    missingIcon.setOnClickListener(new View.OnClickListener() {
-                        @Override public void onClick(View v) {
-                            openOnlineLogoPicker(am, freqDisp, name);
+                    card.addView(bLeft);
+                }
+
+                if (!isReorderMode || perPage == 6 || listMode) {
+                    int icSz = dp(isReorderMode ? Math.min(iconSizeDp, 40) : iconSizeDp);
+                    if (bmp != null) {
+                        ImageView icon = new ImageView(this);
+                        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(icSz, icSz);
+                        if (isReorderMode) ilp.leftMargin = dp(6);
+                        icon.setLayoutParams(ilp);
+                        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        icon.setImageBitmap(bmp);
+                        if (!isReorderMode) {
+                            icon.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    openOnlineLogoPicker(am, freqDisp, name);
+                                }
+                            });
                         }
-                    });
-                    card.addView(missingIcon);
+                        card.addView(icon);
+                    } else if (!isReorderMode) {
+                        TextView missingIcon = new TextView(this);
+                        missingIcon.setLayoutParams(new LinearLayout.LayoutParams(icSz, icSz));
+                        missingIcon.setGravity(Gravity.CENTER);
+                        missingIcon.setText("🔍\nLogo");
+                        missingIcon.setTextColor(Color.parseColor("#00D4FF"));
+                        missingIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                        missingIcon.setTypeface(null, Typeface.BOLD);
+                        missingIcon.setBackground(makeRoundedBg("#102130", "#00D4FF", 10, 1));
+                        missingIcon.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                openOnlineLogoPicker(am, freqDisp, name);
+                            }
+                        });
+                        card.addView(missingIcon);
+                    }
                 }
 
                 LinearLayout txtCol = new LinearLayout(this);
                 txtCol.setOrientation(LinearLayout.VERTICAL);
-                txtCol.setPadding(dp(8), 0, 0, 0);
+                txtCol.setGravity(Gravity.CENTER_VERTICAL);
+                txtCol.setPadding(dp(isReorderMode ? 6 : 8), 0, dp(isReorderMode ? 6 : 2), 0);
                 txtCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView tf = new TextView(this);
-                tf.setText(homeSlot > 0 ? (freqDisp + " ★" + homeSlot) : freqDisp);
+                String posPrefix = "#" + (idx + 1) + "  ";
+                tf.setText(homeSlot > 0 ? (posPrefix + freqDisp + " ★" + homeSlot) : (posPrefix + freqDisp));
                 tf.setTextColor(homeSlot > 0 ? Color.parseColor("#FFB74D") : Color.WHITE);
-                tf.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                tf.setTextSize(TypedValue.COMPLEX_UNIT_SP, freqSp);
                 tf.setTypeface(null, Typeface.BOLD);
                 tf.setSingleLine(true);
+                tf.setEllipsize(TextUtils.TruncateAt.END);
 
                 TextView tn = new TextView(this);
                 tn.setText(TextUtils.isEmpty(name) ? (am ? "AM" : "FM") : name);
-                tn.setTextColor(Color.parseColor("#8B949E"));
-                tn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                tn.setTextColor(isReorderMode ? Color.parseColor("#FFB74D") : Color.parseColor("#8B949E"));
+                tn.setTextSize(TypedValue.COMPLEX_UNIT_SP, nameSp);
                 tn.setSingleLine(true);
                 tn.setEllipsize(TextUtils.TruncateAt.END);
 
@@ -2798,12 +3195,29 @@ public class MainActivity extends Activity {
                 txtCol.addView(tn);
                 card.addView(txtCol);
 
-                card.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { tuneToDisplayFreq(freqDisp); }
-                });
-                card.setOnLongClickListener(new View.OnLongClickListener() {
-                    @Override public boolean onLongClick(View v) { openStationOptionsDialog(idx); return true; }
-                });
+                if (isReorderMode) {
+                    Button bRight = makeControlBtn("▶", idx < total - 1 ? "#2B2111" : "#151922", idx < total - 1 ? "#FFB74D" : "#484F58");
+                    bRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    bRight.setPadding(0, 0, 0, 0);
+                    bRight.setLayoutParams(new LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.MATCH_PARENT));
+                    bRight.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (idx < stationList.size() - 1) moveStation(idx, idx + 1);
+                        }
+                    });
+                    card.addView(bRight);
+
+                    card.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { openMoveToPositionDialog(idx); }
+                    });
+                } else {
+                    card.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { tuneToDisplayFreq(freqDisp); }
+                    });
+                    card.setOnLongClickListener(new View.OnLongClickListener() {
+                        @Override public boolean onLongClick(View v) { openStationOptionsDialog(idx); return true; }
+                    });
+                }
 
                 stationCards.add(card);
                 r.addView(card);
@@ -2813,17 +3227,597 @@ public class MainActivity extends Activity {
     }
 
     private void highlightActiveStation(String curDisp) {
-        int n = Math.min(stationList.size(), stationCards.size());
+        if (stationList == null || stationList.isEmpty()) return;
         boolean am = isAmBand(currentBand);
-        for (int i = 0; i < n; i++) {
-            String f = stationList.get(i);
+        int perPage = presetStore != null ? presetStore.getStationsPerPage() : 6;
+
+        // Auto-flip page when tuning lands on a saved station on another page!
+        int foundGlobal = -1;
+        for (int i = 0; i < stationList.size(); i++) {
+            if (curDisp.equals(stationList.get(i))) { foundGlobal = i; break; }
+        }
+        if (foundGlobal >= 0 && !isReorderMode) {
+            int targetPage = foundGlobal / perPage;
+            if (targetPage != currentPage) {
+                currentPage = targetPage;
+                rebuildStationGrid();
+                return;
+            }
+        }
+
+        for (int i = 0; i < stationCards.size(); i++) {
+            int globalIdx = currentPageStartIdx + i;
+            if (globalIdx < 0 || globalIdx >= stationList.size()) continue;
+            String f = stationList.get(globalIdx);
             boolean active = curDisp.equals(f);
             boolean isHome = presetStore != null && presetStore.getHomeFavoriteSlot(am, f) > 0;
+            String borderHex = isReorderMode ? "#FF9500" : (active ? "#00D4FF" : (isHome ? "#FFB74D" : "#26303D"));
             stationCards.get(i).setBackground(makeRoundedBg(
-                    active ? "#132A3E" : "#161B22",
-                    active ? "#00D4FF" : (isHome ? "#FFB74D" : "#26303D"),
-                    12, (active || isHome) ? 2 : 1));
+                    active ? "#132A3E" : (isReorderMode ? "#1E1A12" : "#161B22"),
+                    borderHex,
+                    14, (isReorderMode || active || isHome) ? 2 : 1));
         }
+    }
+
+    private void moveStation(int fromIdx, int toIdx) {
+        if (stationList == null || fromIdx < 0 || fromIdx >= stationList.size()
+                || toIdx < 0 || toIdx >= stationList.size() || fromIdx == toIdx) return;
+        String item = stationList.remove(fromIdx);
+        stationList.add(toIdx, item);
+        presetStore.saveStationList(isAmBand(currentBand), stationList);
+        int perPage = presetStore.getStationsPerPage();
+        currentPage = toIdx / perPage;
+        rebuildStationGrid();
+    }
+
+    private void openMoveToPositionDialog(final int idx) {
+        if (idx < 0 || idx >= stationList.size()) return;
+        final String freqDisp = stationList.get(idx);
+        final String[] positions = new String[stationList.size()];
+        for (int i = 0; i < stationList.size(); i++) {
+            String f = stationList.get(i);
+            String n = logoManager.getSavedStationName(LogoManager.makeKey(isAmBand(currentBand), f));
+            positions[i] = "Posição #" + (i + 1) + "  (" + f + (TextUtils.isEmpty(n) ? "" : " - " + n) + ")";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Mover " + freqDisp + " (atual #" + (idx + 1) + ") para:")
+                .setItems(positions, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        moveStation(idx, which);
+                        Toast.makeText(MainActivity.this, freqDisp + " movida para #" + (which + 1) + "!", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void openPagePickerDialog() {
+        int totalPages = getTotalPages();
+        int perPage = presetStore.getStationsPerPage();
+        String[] labels = new String[totalPages];
+        for (int p = 0; p < totalPages; p++) {
+            int s = p * perPage;
+            int e = Math.min(stationList.size(), s + perPage);
+            String range = (s < e) ? (stationList.get(s) + " … " + stationList.get(e - 1)) : "";
+            labels[p] = "Página " + (p + 1) + "  (#" + (s + 1) + "–#" + e + " • " + range + ")"
+                    + (p == currentPage ? "  ✓" : "");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Ir para Página (" + perPage + " rádios/pág)")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        currentPage = which;
+                        rebuildStationGrid();
+                    }
+                })
+                .setNegativeButton("Fechar", null)
+                .show();
+    }
+
+    private void openPageSizePickerDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("📑 RÁDIOS POR PÁGINA");
+        ttl.setTextColor(Color.parseColor("#00D4FF"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        ttl.setTypeface(null, Typeface.BOLD);
+        ttl.setPadding(0, 0, 0, dp(10));
+        box.addView(ttl);
+
+        final int cur = presetStore.getStationsPerPage();
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        final int[] opts = new int[]{6, 10, 12};
+        final String[] descs = new String[]{
+                "6 Rádios por Página  (Cards Gigantes — Drive-Safe)",
+                "10 Rádios por Página  (Equilibrado — 5×2 / 2×5)",
+                "12 Rádios por Página  (Mais Rádios Visíveis — 4×3 / 3×4)"
+        };
+        for (int i = 0; i < opts.length; i++) {
+            final int val = opts[i];
+            boolean sel = (val == cur);
+            Button b = makeControlBtn((sel ? "✓ " : "") + descs[i], sel ? "#132A3E" : "#161B22", sel ? "#00D4FF" : "#E6EDF3");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+            if (i > 0) lp.topMargin = dp(8);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    presetStore.setStationsPerPage(val);
+                    currentPage = 0;
+                    rebuildStationGrid();
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    Toast.makeText(MainActivity.this, "Definido: " + val + " rádios por página!", Toast.LENGTH_SHORT).show();
+                }
+            });
+            box.addView(b);
+        }
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .show();
+    }
+
+    private void openOrderManagerDialog() {
+        final boolean am = isAmBand(currentBand);
+        if (stationList == null || stationList.isEmpty()) {
+            Toast.makeText(this, "Nenhuma rádio na lista para organizar.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final LinearLayout rootBox = new LinearLayout(this);
+        rootBox.setOrientation(LinearLayout.VERTICAL);
+        rootBox.setBackgroundColor(Color.parseColor("#0D1117"));
+        rootBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("↕ ORGANIZAR ORDEM DAS RÁDIOS " + (am ? "AM" : "FM"));
+        ttl.setTextColor(Color.parseColor("#FFB74D"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        ttl.setTypeface(null, Typeface.BOLD);
+        rootBox.addView(ttl);
+
+        TextView sub = new TextView(this);
+        sub.setText("Use ▲ / ▼ ou ⬆ 1º para montar sua ordem preferida (ex: suas favoritas na Página 1):");
+        sub.setTextColor(Color.parseColor("#8B949E"));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setPadding(0, dp(4), 0, dp(8));
+        rootBox.addView(sub);
+
+        // Quick sort toolbar
+        LinearLayout sortBar = new LinearLayout(this);
+        sortBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        sblp.bottomMargin = dp(8);
+        sortBar.setLayoutParams(sblp);
+
+        final ScrollView sv = new ScrollView(this);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+        final LinearLayout listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(listContainer);
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                listContainer.removeAllViews();
+                int perPage = presetStore.getStationsPerPage();
+                for (int i = 0; i < stationList.size(); i++) {
+                    final int pos = i;
+                    final String freq = stationList.get(i);
+                    String name = logoManager.getSavedStationName(LogoManager.makeKey(am, freq));
+                    int pageNum = (i / perPage) + 1;
+
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(10), dp(6), dp(8), dp(6));
+                    row.setBackground(makeRoundedBg("#161B22", "#26303D", 10, 1));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+                    if (i > 0) rlp.topMargin = dp(6);
+                    row.setLayoutParams(rlp);
+
+                    TextView tNum = new TextView(MainActivity.this);
+                    tNum.setText("#" + (i + 1) + "\nP" + pageNum);
+                    tNum.setTextColor(Color.parseColor("#00D4FF"));
+                    tNum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    tNum.setTypeface(null, Typeface.BOLD);
+                    tNum.setGravity(Gravity.CENTER);
+                    tNum.setLayoutParams(new LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+                    row.addView(tNum);
+
+                    TextView tInfo = new TextView(MainActivity.this);
+                    tInfo.setText(freq + (am ? " kHz" : " MHz") + (TextUtils.isEmpty(name) ? "" : "  •  " + name));
+                    tInfo.setTextColor(Color.WHITE);
+                    tInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                    tInfo.setTypeface(null, Typeface.BOLD);
+                    tInfo.setSingleLine(true);
+                    tInfo.setEllipsize(TextUtils.TruncateAt.END);
+                    tInfo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.addView(tInfo);
+
+                    Button bTop = makeControlBtn("⬆ 1º", pos > 0 ? "#1C2541" : "#151922", pos > 0 ? "#00D4FF" : "#484F58");
+                    bTop.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    bTop.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(38)));
+                    bTop.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (pos > 0) {
+                                String s = stationList.remove(pos);
+                                stationList.add(0, s);
+                                presetStore.saveStationList(am, stationList);
+                                rebuildStationGrid();
+                                renderRef[0].run();
+                            }
+                        }
+                    });
+                    row.addView(bTop);
+
+                    Button bUp = makeControlBtn("▲", pos > 0 ? "#21262D" : "#151922", pos > 0 ? "#FFB74D" : "#484F58");
+                    LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(dp(46), dp(38));
+                    ulp.leftMargin = dp(6);
+                    bUp.setLayoutParams(ulp);
+                    bUp.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (pos > 0) {
+                                String s = stationList.remove(pos);
+                                stationList.add(pos - 1, s);
+                                presetStore.saveStationList(am, stationList);
+                                rebuildStationGrid();
+                                renderRef[0].run();
+                            }
+                        }
+                    });
+                    row.addView(bUp);
+
+                    Button bDn = makeControlBtn("▼", pos < stationList.size() - 1 ? "#21262D" : "#151922", pos < stationList.size() - 1 ? "#FFB74D" : "#484F58");
+                    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(46), dp(38));
+                    dlp.leftMargin = dp(6);
+                    bDn.setLayoutParams(dlp);
+                    bDn.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (pos < stationList.size() - 1) {
+                                String s = stationList.remove(pos);
+                                stationList.add(pos + 1, s);
+                                presetStore.saveStationList(am, stationList);
+                                rebuildStationGrid();
+                                renderRef[0].run();
+                            }
+                        }
+                    });
+                    row.addView(bDn);
+
+                    listContainer.addView(row);
+                }
+            }
+        };
+
+        Button bSortFreq = makeControlBtn("🔢 Ordenar p/ Frequência", "#162436", "#00D4FF");
+        bSortFreq.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        bSortFreq.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                PresetStore.sortStations(stationList);
+                presetStore.saveStationList(am, stationList);
+                rebuildStationGrid();
+                renderRef[0].run();
+                Toast.makeText(MainActivity.this, "Ordenado por frequência!", Toast.LENGTH_SHORT).show();
+            }
+        });
+        sortBar.addView(bSortFreq);
+
+        Button bSortName = makeControlBtn("🔤 Ordenar por Nome (A–Z)", "#162436", "#2EE59D");
+        LinearLayout.LayoutParams snlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        snlp.leftMargin = dp(8);
+        bSortName.setLayoutParams(snlp);
+        bSortName.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                PresetStore.sortStationsByName(stationList, am, logoManager);
+                presetStore.saveStationList(am, stationList);
+                rebuildStationGrid();
+                renderRef[0].run();
+                Toast.makeText(MainActivity.this, "Ordenado por nome A–Z!", Toast.LENGTH_SHORT).show();
+            }
+        });
+        sortBar.addView(bSortName);
+
+        rootBox.addView(sortBar);
+        rootBox.addView(sv);
+        renderRef[0].run();
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(rootBox)
+                .setPositiveButton("Concluir", null)
+                .create();
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.88f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    /**
+     * NavRadio-inspired Drive-Safe Direct Frequency Numeric Keypad!
+     */
+    private void openDirectFrequencyKeypad() {
+        final boolean am = isAmBand(currentBand);
+        final StringBuilder typed = new StringBuilder();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("🔢 DIGITAR FREQUÊNCIA " + (am ? "AM (530–1710 kHz)" : "FM (87.5–108.0 MHz)"));
+        ttl.setTextColor(Color.parseColor("#2EE59D"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        ttl.setTypeface(null, Typeface.BOLD);
+        box.addView(ttl);
+
+        final TextView tvDisplay = new TextView(this);
+        tvDisplay.setText(formatFreq(am, currentFreqRaw) + (am ? " kHz" : " MHz"));
+        tvDisplay.setTextColor(Color.WHITE);
+        tvDisplay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        tvDisplay.setTypeface(null, Typeface.BOLD);
+        tvDisplay.setGravity(Gravity.CENTER);
+        tvDisplay.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tvDisplay.setBackground(makeRoundedBg("#161B22", "#00D4FF", 12, 2));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(8);
+        dlp.bottomMargin = dp(10);
+        tvDisplay.setLayoutParams(dlp);
+        box.addView(tvDisplay);
+
+        final Runnable refreshDisplay = new Runnable() {
+            @Override public void run() {
+                String s = typed.toString();
+                if (s.isEmpty()) {
+                    tvDisplay.setText((am ? "___ kHz" : "___._ MHz"));
+                    tvDisplay.setTextColor(Color.parseColor("#6E7681"));
+                } else {
+                    tvDisplay.setText(s + (am ? " kHz" : " MHz"));
+                    tvDisplay.setTextColor(Color.WHITE);
+                }
+            }
+        };
+
+        String[][] rows = new String[][]{
+                {"1", "2", "3"},
+                {"4", "5", "6"},
+                {"7", "8", "9"},
+                {am ? "C" : ".", "0", "⌫"}
+        };
+        for (int r = 0; r < rows.length; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+            if (r > 0) rlp.topMargin = dp(8);
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < 3; c++) {
+                final String k = rows[r][c];
+                Button b = makeControlBtn(k, "⌫".equals(k) || "C".equals(k) ? "#2D1B1B" : "#21262D",
+                        "⌫".equals(k) || "C".equals(k) ? "#F85149" : "#FFFFFF");
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (c > 0) klp.leftMargin = dp(8);
+                b.setLayoutParams(klp);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if ("⌫".equals(k)) {
+                            if (typed.length() > 0) typed.deleteCharAt(typed.length() - 1);
+                        } else if ("C".equals(k)) {
+                            typed.setLength(0);
+                        } else if (".".equals(k)) {
+                            if (typed.indexOf(".") < 0 && typed.length() > 0) typed.append(".");
+                        } else {
+                            if (typed.length() < 6) typed.append(k);
+                        }
+                        refreshDisplay.run();
+                    }
+                });
+                row.addView(b);
+            }
+            box.addView(row);
+        }
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams arlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        arlp.topMargin = dp(12);
+        actRow.setLayoutParams(arlp);
+
+        Button btnTuneOnly = makeControlBtn("✓ Sintonizar", "#132A3E", "#00D4FF");
+        btnTuneOnly.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        btnTuneOnly.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String disp = parseKeypadFrequency(am, typed.toString());
+                if (disp == null) {
+                    Toast.makeText(MainActivity.this, am ? "Digite entre 530 e 1710 kHz" : "Digite entre 87.5 e 108.0 MHz", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                tuneToDisplayFreq(disp);
+                showStationInfoToast(am, disp, stationList.indexOf(disp));
+            }
+        });
+
+        Button btnTuneAndSave = makeControlBtn("★ Sintonizar & Salvar", "#0F2F24", "#3FB950");
+        LinearLayout.LayoutParams tslp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
+        tslp.leftMargin = dp(8);
+        btnTuneAndSave.setLayoutParams(tslp);
+        btnTuneAndSave.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String disp = parseKeypadFrequency(am, typed.toString());
+                if (disp == null) {
+                    Toast.makeText(MainActivity.this, am ? "Digite entre 530 e 1710 kHz" : "Digite entre 87.5 e 108.0 MHz", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!stationList.contains(disp)) {
+                    stationList.add(disp);
+                    presetStore.saveStationList(am, stationList);
+                    rebuildStationGrid();
+                }
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                tuneToDisplayFreq(disp);
+                showStationInfoToast(am, disp, stationList.indexOf(disp));
+            }
+        });
+
+        actRow.addView(btnTuneOnly);
+        actRow.addView(btnTuneAndSave);
+        box.addView(actRow);
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private String parseKeypadFrequency(boolean am, String rawText) {
+        if (rawText == null || rawText.trim().isEmpty()) return null;
+        try {
+            String clean = rawText.trim().replace(',', '.');
+            double val = Double.parseDouble(clean);
+            if (!am) {
+                // Allow shorthand like "1067" -> 106.7 or "949" -> 94.9!
+                if (val >= 875 && val <= 1080) val = val / 10.0;
+                if (val < 87.5 || val > 108.0) return null;
+                return String.format(Locale.US, "%.1f", val);
+            } else {
+                int khz = (int) Math.round(val);
+                if (khz < 530 || khz > 1710) return null;
+                return String.valueOf(khz);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * NavRadio-inspired Visual Station Info Toast with Station Logo + Name + Frequency!
+     */
+    private void showStationInfoToast(boolean am, String freqDisp, int globalIdx) {
+        if (presetStore != null && !presetStore.isStationToastEnabled()) return;
+        try {
+            if (activeStationToast != null) activeStationToast.cancel();
+            String key = LogoManager.makeKey(am, freqDisp);
+            String name = logoManager.getSavedStationName(key);
+            Bitmap bmp = logoManager.loadLocalLogo(key);
+
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(dp(14), dp(10), dp(18), dp(10));
+            card.setBackground(makeRoundedBg("#101C2A", "#00D4FF", 16, 2));
+
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setImageBitmap(bmp);
+                card.addView(iv);
+            }
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(bmp != null ? dp(12) : 0, 0, 0, 0);
+
+            TextView t1 = new TextView(this);
+            String prefix = globalIdx >= 0 ? ("#" + (globalIdx + 1) + "  •  ") : "";
+            t1.setText(prefix + freqDisp + (am ? " kHz" : " MHz"));
+            t1.setTextColor(Color.parseColor("#00D4FF"));
+            t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            t1.setTypeface(null, Typeface.BOLD);
+            col.addView(t1);
+
+            TextView t2 = new TextView(this);
+            t2.setText(TextUtils.isEmpty(name) ? (am ? "Rádio AM" : "Rádio FM") : name);
+            t2.setTextColor(Color.WHITE);
+            t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            t2.setTypeface(null, Typeface.BOLD);
+            col.addView(t2);
+
+            card.addView(col);
+
+            Toast toast = new Toast(getApplicationContext());
+            toast.setDuration(Toast.LENGTH_SHORT);
+            toast.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(72));
+            toast.setView(card);
+            activeStationToast = toast;
+            toast.show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * NavRadio-inspired Backup & Restore of Radio Presets, Custom Order & Names.
+     */
+    private void openBackupRestoreDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("💾 BACKUP & RESTAURAR RÁDIOS");
+        ttl.setTextColor(Color.parseColor("#00D4FF"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        ttl.setTypeface(null, Typeface.BOLD);
+        box.addView(ttl);
+
+        TextView sub = new TextView(this);
+        sub.setText("Salve ou restaure sua lista FM/AM na ordem personalizada, nomes das estações, favoritas e paginação em:\n"
+                + presetStore.getBackupFile().getAbsolutePath());
+        sub.setTextColor(Color.parseColor("#8B949E"));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setPadding(0, dp(6), 0, dp(12));
+        box.addView(sub);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        Button bExp = makeControlBtn("💾 Salvar Backup Agora (Exportar .json)", "#0F2F24", "#3FB950");
+        bExp.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+        bExp.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String path = presetStore.exportBackup(logoManager);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                Toast.makeText(MainActivity.this,
+                        path != null ? ("Backup salvo em: " + path) : "Erro ao salvar backup (verifique permissão de armazenamento).",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        box.addView(bExp);
+
+        Button bImp = makeControlBtn("📂 Restaurar Backup Salvo (Importar .json)", "#1C2541", "#58A6FF");
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        ilp.topMargin = dp(10);
+        bImp.setLayoutParams(ilp);
+        bImp.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int count = presetStore.importBackup(logoManager);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                if (count >= 0) {
+                    loadStationsForCurrentBand();
+                    updateHomeFavsBadge();
+                    notifyLauncherHomeFavsChanged();
+                    refreshCurrentStationUi(false);
+                    Toast.makeText(MainActivity.this, "Backup restaurado! " + count + " estações recuperadas na sua ordem.", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(MainActivity.this, "Nenhum arquivo de backup encontrado em /sdcard/K4811/radio/radio_backup.json", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        box.addView(bImp);
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .show();
     }
 
     private void updateScanButtonUi() {
@@ -2978,6 +3972,7 @@ public class MainActivity extends Activity {
             if (btnClearStations != null) btnClearStations.setVisibility(View.GONE);
 
             fmHeroContainer.setVisibility(View.GONE);
+            if (paginationBar != null) paginationBar.setVisibility(View.GONE);
             webHeroContainer.setVisibility(View.VISIBLE);
             webCatRow.setVisibility(View.VISIBLE);
             rebuildWebCategoriesBar();
@@ -3004,6 +3999,7 @@ public class MainActivity extends Activity {
             if (btnClearStations != null) btnClearStations.setVisibility(View.VISIBLE);
 
             fmHeroContainer.setVisibility(View.VISIBLE);
+            if (paginationBar != null) paginationBar.setVisibility(View.VISIBLE);
             webHeroContainer.setVisibility(View.GONE);
             webCatRow.setVisibility(View.GONE);
             rebuildStationGrid();
@@ -3455,7 +4451,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView ttl = new TextView(this);
-        ttl.setText("⚙ SINTONIA & OPÇÕES — DRIVE-SAFE 2.0");
+        ttl.setText("⚙ SINTONIA & OPÇÕES — NAVRADIO EDITION");
         ttl.setTextColor(Color.parseColor("#00D4FF"));
         ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         ttl.setTypeface(null, Typeface.BOLD);
@@ -3463,8 +4459,12 @@ public class MainActivity extends Activity {
         box.addView(ttl);
 
         final AlertDialog[] dlgRef = new AlertDialog[1];
+        int curPerPage = presetStore != null ? presetStore.getStationsPerPage() : 6;
         final Object[][] items = new Object[][]{
                 {"📻 Trocar Banda (FM / AM)", "#FF9500", new Runnable() { @Override public void run() { doChangeBand(); } }},
+                {"📑 Rádios p/ Página (" + curPerPage + " / pág)", "#00D4FF", new Runnable() { @Override public void run() { openPageSizePickerDialog(); } }},
+                {"↕ Organizar Ordem das Rádios", "#FFB74D", new Runnable() { @Override public void run() { openOrderManagerDialog(); } }},
+                {"🔢 Digitar Frequência (Teclado)", "#2EE59D", new Runnable() { @Override public void run() { openDirectFrequencyKeypad(); } }},
                 {isLocOn ? "📡 LOC (Local): LIGADO" : "📡 LOC (Local): DESLIGADO", isLocOn ? "#2EE59D" : "#E6EDF3", new Runnable() { @Override public void run() {
                     isLocOn = !isLocOn;
                     if (radioFeature != null) { try { radioFeature.setNearOn(isLocOn); } catch (Exception ignored) {} }
@@ -3475,19 +4475,15 @@ public class MainActivity extends Activity {
                     if (radioFeature != null) { try { radioFeature.setStreroOn(isStereoOn); } catch (Exception ignored) {} }
                     Toast.makeText(MainActivity.this, isStereoOn ? "Estéreo ligado" : "Modo Mono", Toast.LENGTH_SHORT).show();
                 } }},
-                {"★ 6 Rádios Favoritas da Tela Principal", "#FFB74D", new Runnable() { @Override public void run() { openHomeFavoritesDialog(); } }},
-                {"📡 Escanear Rádios + Baixar Logos", "#2EE59D", new Runnable() { @Override public void run() { toggleFullScanAndLogos(); } }},
-                {"+ Cadastrar Rádio Manualmente", "#58A6FF", new Runnable() { @Override public void run() {
-                    boolean am = isAmBand(currentBand);
-                    openRegisterOrEditStationDialog(am, formatFreq(am, currentFreqRaw), currentRdsPs, false);
-                } }}
+                {"★ 6 Favoritas da Tela Principal", "#FFB74D", new Runnable() { @Override public void run() { openHomeFavoritesDialog(); } }},
+                {"💾 Backup / Restaurar Rádios", "#58A6FF", new Runnable() { @Override public void run() { openBackupRestoreDialog(); } }}
         };
 
-        for (int r = 0; r < 3; r++) {
+        for (int r = 0; r < 4; r++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
-            if (r > 0) rlp.topMargin = dp(10);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+            if (r > 0) rlp.topMargin = dp(8);
             row.setLayoutParams(rlp);
             for (int c = 0; c < 2; c++) {
                 int idx = r * 2 + c;
@@ -3495,7 +4491,7 @@ public class MainActivity extends Activity {
                 final String fg = (String) items[idx][1];
                 final Runnable act = (Runnable) items[idx][2];
                 Button b = makeControlBtn(lbl, "#161B22", fg);
-                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 if (c > 0) blp.leftMargin = dp(10);
                 b.setLayoutParams(blp);

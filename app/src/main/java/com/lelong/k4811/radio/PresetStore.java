@@ -23,6 +23,9 @@ public class PresetStore {
     public static final int MAX_HOME_FAVORITES = 6;
     private static final String PREFS = "k4811_presets_prefs";
     private static final String KEY_HOME_FAVS = "home_favorites_v1";
+    private static final String KEY_STATIONS_PER_PAGE = "stations_per_page_v1";
+    private static final String KEY_VIEW_MODE_LIST = "view_mode_list_v1";
+    private static final String KEY_STATION_TOAST = "station_toast_v1";
     private final SharedPreferences prefs;
 
     public static class HomeFavStation {
@@ -51,6 +54,38 @@ public class PresetStore {
 
     public File getHomeFavoritesFile() {
         return new File(Environment.getExternalStorageDirectory(), "K4811/radio/home_favorites.json");
+    }
+
+    public File getBackupFile() {
+        return new File(Environment.getExternalStorageDirectory(), "K4811/radio/radio_backup.json");
+    }
+
+    // ---- Pagination, Layout & NavRadio-style Preferences ----
+    public int getStationsPerPage() {
+        int val = prefs.getInt(KEY_STATIONS_PER_PAGE, 6);
+        if (val != 6 && val != 10 && val != 12) return 6;
+        return val;
+    }
+
+    public void setStationsPerPage(int count) {
+        int safe = (count == 10 || count == 12) ? count : 6;
+        prefs.edit().putInt(KEY_STATIONS_PER_PAGE, safe).apply();
+    }
+
+    public boolean isListViewMode() {
+        return prefs.getBoolean(KEY_VIEW_MODE_LIST, false);
+    }
+
+    public void setListViewMode(boolean listMode) {
+        prefs.edit().putBoolean(KEY_VIEW_MODE_LIST, listMode).apply();
+    }
+
+    public boolean isStationToastEnabled() {
+        return prefs.getBoolean(KEY_STATION_TOAST, true);
+    }
+
+    public void setStationToastEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_STATION_TOAST, enabled).apply();
     }
 
     public List<HomeFavStation> loadHomeFavorites() {
@@ -241,13 +276,15 @@ public class PresetStore {
     }
 
     public void saveStationList(boolean isAm, List<String> stations) {
+        // Preserves the exact custom user order (NavRadio-style free ordering!)
         List<String> clean = new ArrayList<>();
-        for (String s : stations) {
-            if (s != null && !s.trim().isEmpty() && !clean.contains(s.trim())) {
-                clean.add(s.trim());
+        if (stations != null) {
+            for (String s : stations) {
+                if (s != null && !s.trim().isEmpty() && !clean.contains(s.trim())) {
+                    clean.add(s.trim());
+                }
             }
         }
-        sortStations(clean);
 
         JSONArray arr = new JSONArray();
         for (String s : clean) arr.put(s);
@@ -330,5 +367,158 @@ public class PresetStore {
                 }
             }
         });
+    }
+
+    public static void sortStationsByName(List<String> list, final boolean isAm, final LogoManager logoManager) {
+        Collections.sort(list, new Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                String na = logoManager != null ? logoManager.getSavedStationName(LogoManager.makeKey(isAm, a)) : "";
+                String nb = logoManager != null ? logoManager.getSavedStationName(LogoManager.makeKey(isAm, b)) : "";
+                boolean ea = na == null || na.trim().isEmpty();
+                boolean eb = nb == null || nb.trim().isEmpty();
+                if (!ea && eb) return -1;
+                if (ea && !eb) return 1;
+                if (!ea && !eb) {
+                    int c = na.trim().compareToIgnoreCase(nb.trim());
+                    if (c != 0) return c;
+                }
+                try {
+                    return Double.compare(Double.parseDouble(a), Double.parseDouble(b));
+                } catch (Exception e) {
+                    return a.compareTo(b);
+                }
+            }
+        });
+    }
+
+    /**
+     * NavRadio-inspired full backup of FM/AM custom station order, names, favorites & pagination settings.
+     */
+    public String exportBackup(LogoManager logoManager) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 2);
+            root.put("app", "RegisCar Radio");
+            root.put("exportedAt", System.currentTimeMillis());
+            root.put("stationsPerPage", getStationsPerPage());
+            root.put("listViewMode", isListViewMode());
+            root.put("stationToast", isStationToastEnabled());
+
+            List<String> fmList = loadStationList(false);
+            List<String> amList = loadStationList(true);
+
+            JSONArray fmArr = new JSONArray();
+            JSONObject namesObj = new JSONObject();
+            for (String f : fmList) {
+                fmArr.put(f);
+                if (logoManager != null) {
+                    String k = LogoManager.makeKey(false, f);
+                    String n = logoManager.getSavedStationName(k);
+                    if (n != null && !n.trim().isEmpty()) namesObj.put(k, n.trim());
+                }
+            }
+            JSONArray amArr = new JSONArray();
+            for (String f : amList) {
+                amArr.put(f);
+                if (logoManager != null) {
+                    String k = LogoManager.makeKey(true, f);
+                    String n = logoManager.getSavedStationName(k);
+                    if (n != null && !n.trim().isEmpty()) namesObj.put(k, n.trim());
+                }
+            }
+            root.put("fmStations", fmArr);
+            root.put("amStations", amArr);
+            root.put("stationNames", namesObj);
+
+            JSONArray favArr = new JSONArray();
+            for (HomeFavStation h : loadHomeFavorites()) {
+                JSONObject o = new JSONObject();
+                o.put("band", h.isAm ? "AM" : "FM");
+                o.put("freq", h.freq);
+                o.put("name", h.name);
+                favArr.put(o);
+            }
+            root.put("homeFavorites", favArr);
+
+            File f = getBackupFile();
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(root.toString(2).getBytes("UTF-8"));
+            fos.flush();
+            fos.close();
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Restores FM/AM custom station order, names, favorites & pagination settings from radio_backup.json.
+     * Returns total restored stations, or -1 if backup not found / invalid.
+     */
+    public int importBackup(LogoManager logoManager) {
+        try {
+            File f = getBackupFile();
+            if (!f.exists() || f.length() < 10) return -1;
+            BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+
+            JSONObject root = new JSONObject(sb.toString());
+            if (root.has("stationsPerPage")) setStationsPerPage(root.optInt("stationsPerPage", 6));
+            if (root.has("listViewMode")) setListViewMode(root.optBoolean("listViewMode", false));
+            if (root.has("stationToast")) setStationToastEnabled(root.optBoolean("stationToast", true));
+
+            int count = 0;
+            JSONArray fmArr = root.optJSONArray("fmStations");
+            if (fmArr != null) {
+                List<String> fmList = new ArrayList<>();
+                for (int i = 0; i < fmArr.length(); i++) {
+                    String s = fmArr.optString(i, "").trim();
+                    if (!s.isEmpty() && !fmList.contains(s)) fmList.add(s);
+                }
+                saveStationList(false, fmList);
+                count += fmList.size();
+            }
+            JSONArray amArr = root.optJSONArray("amStations");
+            if (amArr != null) {
+                List<String> amList = new ArrayList<>();
+                for (int i = 0; i < amArr.length(); i++) {
+                    String s = amArr.optString(i, "").trim();
+                    if (!s.isEmpty() && !amList.contains(s)) amList.add(s);
+                }
+                saveStationList(true, amList);
+                count += amList.size();
+            }
+            JSONObject namesObj = root.optJSONObject("stationNames");
+            if (namesObj != null && logoManager != null) {
+                java.util.Iterator<String> keys = namesObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = namesObj.optString(k, "").trim();
+                    if (!v.isEmpty()) logoManager.saveStationName(k, v);
+                }
+            }
+            JSONArray favArr = root.optJSONArray("homeFavorites");
+            if (favArr != null) {
+                List<HomeFavStation> favs = new ArrayList<>();
+                for (int i = 0; i < favArr.length(); i++) {
+                    JSONObject o = favArr.optJSONObject(i);
+                    if (o == null) continue;
+                    favs.add(new HomeFavStation(
+                            "AM".equalsIgnoreCase(o.optString("band", "FM")),
+                            o.optString("freq", ""),
+                            o.optString("name", "")));
+                }
+                saveHomeFavorites(favs);
+            }
+            return count;
+        } catch (Exception e) {
+            return -1;
+        }
     }
 }
