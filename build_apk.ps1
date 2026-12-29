@@ -41,6 +41,7 @@ if ($LASTEXITCODE -ne 0) { throw "jar failed" }
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "=== 5. Pack classes.dex into APK ==="
+Start-Sleep -Milliseconds 500
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open("$build\unsigned.apk", [System.IO.Compression.ZipArchiveMode]::Update)
@@ -58,7 +59,7 @@ if (!(Test-Path $ks)) {
     & "$jdk\bin\keytool.exe" -genkeypair -keystore "$ks" -storepass k4811radio -keypass k4811radio -alias k4811 -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=K4811 Radio, O=Lelong, C=BR" 2>&1 | Out-Null
     $ErrorActionPreference = "Stop"
 }
-$outApk = "$proj\RegisCar-Radio-v1.6.0.apk"
+$outApk = "$proj\RegisCar-Radio-v1.7.0.apk"
 & "$bt\apksigner.bat" sign --ks "$ks" --ks-pass pass:k4811radio --key-pass pass:k4811radio --ks-key-alias k4811 --out "$outApk" "$build\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 

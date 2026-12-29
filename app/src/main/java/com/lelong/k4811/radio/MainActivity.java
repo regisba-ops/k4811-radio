@@ -876,15 +876,12 @@ public class MainActivity extends Activity {
         bg.execute(new Runnable() {
             @Override
             public void run() {
-                final List<LogoManager.StationCandidate> candidates = logoManager.searchCandidatesOnline(am, freqDisp, rdsHint);
-                int maxLoad = Math.min(8, candidates.size());
-                for (int i = 0; i < maxLoad; i++) {
-                    candidates.get(i).preview = logoManager.downloadBitmap(candidates.get(i).favicon);
-                }
+                final List<LogoManager.StationCandidate> rawCandidates = logoManager.searchCandidatesRichOnline(am, freqDisp, rdsHint);
+                final List<LogoManager.StationCandidate> ready = logoManager.downloadPreviewsParallel(rawCandidates, 24, 16);
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        showCandidateDialog(key, freqDisp, candidates);
+                        showCandidateDialog(key, freqDisp, ready);
                     }
                 });
             }
@@ -901,7 +898,7 @@ public class MainActivity extends Activity {
 
         final AlertDialog[] dlgRef = new AlertDialog[1];
         int shown = 0;
-        for (int i = 0; i < Math.min(8, candidates.size()); i++) {
+        for (int i = 0; i < Math.min(16, candidates.size()); i++) {
             final LogoManager.StationCandidate c = candidates.get(i);
             if (c.preview == null) continue;
             shown++;
@@ -996,17 +993,12 @@ public class MainActivity extends Activity {
                             public void run() {
                                 final List<LogoManager.StationCandidate> candidates =
                                         logoManager.searchLogosByNameOnline(q, freqDisp);
-                                for (int i = 0; i < Math.min(8, candidates.size()); i++) {
-                                    LogoManager.StationCandidate c = candidates.get(i);
-                                    c.preview = logoManager.downloadBitmap(c.favicon);
-                                    if (c.preview == null && !TextUtils.isEmpty(c.fallbackUrl)) {
-                                        c.preview = logoManager.downloadBitmap(c.fallbackUrl);
-                                    }
-                                }
+                                final List<LogoManager.StationCandidate> ready =
+                                        logoManager.downloadPreviewsParallel(candidates, 24, 16);
                                 uiHandler.post(new Runnable() {
                                     @Override
                                     public void run() {
-                                        showCandidateDialog(key, freqDisp, candidates);
+                                        showCandidateDialog(key, freqDisp, ready);
                                     }
                                 });
                             }
@@ -1354,18 +1346,7 @@ public class MainActivity extends Activity {
                 bg.execute(new Runnable() {
                     @Override public void run() {
                         final List<LogoManager.StationCandidate> found = logoManager.searchLogosByNameOnline(qName, qFreq);
-                        final List<LogoManager.StationCandidate> ready = new ArrayList<>();
-                        for (int i = 0; i < Math.min(12, found.size()); i++) {
-                            LogoManager.StationCandidate c = found.get(i);
-                            Bitmap b = logoManager.downloadBitmap(c.favicon);
-                            if (b == null && !TextUtils.isEmpty(c.fallbackUrl)) {
-                                b = logoManager.downloadBitmap(c.fallbackUrl);
-                            }
-                            if (b != null && b.getWidth() >= 32 && b.getHeight() >= 32) {
-                                c.preview = b;
-                                ready.add(c);
-                            }
-                        }
+                        final List<LogoManager.StationCandidate> ready = logoManager.downloadPreviewsParallel(found, 24, 16);
                         uiHandler.post(new Runnable() {
                             @Override public void run() {
                                 resultsGrid.removeAllViews();
