@@ -3457,5 +3457,21 @@ public class MainActivity extends Activity {
         v.setLayoutParams(lp);
     }
 
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_MODERATE) {
+            if (logoManager != null) logoManager.clearMemoryCache();
+            if (webRadioManager != null) webRadioManager.clearMemoryCache();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (logoManager != null) logoManager.clearMemoryCache();
+        if (webRadioManager != null) webRadioManager.clearMemoryCache();
+    }
+
     private int dp(int val) { return Math.round(val * getResources().getDisplayMetrics().density); }
 }

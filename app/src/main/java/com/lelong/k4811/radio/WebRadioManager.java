@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Environment;
 import android.text.TextUtils;
+import android.util.LruCache;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -65,7 +66,48 @@ public class WebRadioManager {
     }
 
     private final Context ctx;
-    private final Map<String, Bitmap> logoCache = new HashMap<String, Bitmap>();
+    private final LruCache<String, Bitmap> logoCache = new LruCache<String, Bitmap>(2 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value == null ? 0 : value.getByteCount();
+        }
+    };
+
+    public void clearMemoryCache() {
+        synchronized (logoCache) {
+            logoCache.evictAll();
+        }
+    }
+
+    private static Bitmap decodeSampledFile(String path, int maxDim) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            int sample = 1;
+            while (o.outWidth / sample > maxDim * 2 || o.outHeight / sample > maxDim * 2) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, o);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeSampledBytes(byte[] data, int maxDim) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            int sample = 1;
+            while (o.outWidth / sample > maxDim * 2 || o.outHeight / sample > maxDim * 2) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     public WebRadioManager(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -320,7 +362,7 @@ public class WebRadioManager {
         if (!dir.exists()) dir.mkdirs();
         File f = new File(dir, key + ".png");
         if (f.exists() && f.length() > 120) {
-            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
+            Bitmap b = decodeSampledFile(f.getAbsolutePath(), 180);
             if (b != null) {
                 synchronized (logoCache) { logoCache.put(key, b); }
                 return b;
@@ -346,7 +388,7 @@ public class WebRadioManager {
             }
             is.close();
             byte[] data = baos.toByteArray();
-            Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
+            Bitmap bmp = decodeSampledBytes(data, 180);
             if (bmp != null) {
                 int max = 180;
                 if (bmp.getWidth() > max || bmp.getHeight() > max) {
@@ -379,7 +421,7 @@ public class WebRadioManager {
         }
         File f = new File(new File(ctx.getCacheDir(), "web_logos"), key + ".png");
         if (f.exists() && f.length() > 120) {
-            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
+            Bitmap b = decodeSampledFile(f.getAbsolutePath(), 180);
             if (b != null) {
                 synchronized (logoCache) { logoCache.put(key, b); }
                 return b;

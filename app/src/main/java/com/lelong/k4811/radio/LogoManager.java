@@ -11,6 +11,7 @@ import android.location.LocationManager;
 import android.os.Build;
 import android.os.Environment;
 import android.text.TextUtils;
+import android.util.LruCache;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -86,9 +87,54 @@ public class LogoManager {
 
     private final Context ctx;
     private final SharedPreferences prefs;
-    private final Map<String, Bitmap> memCache = new HashMap<>();
+    private final LruCache<String, Bitmap> memCache = new LruCache<String, Bitmap>(2 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value == null ? 0 : value.getByteCount();
+        }
+    };
     private final List<StationCandidate> sessionOnlineCatalog = new ArrayList<>();
     private final Set<String> sessionCatalogUrlKeys = new HashSet<>();
+
+    public void clearMemoryCache() {
+        synchronized (memCache) {
+            memCache.evictAll();
+        }
+        synchronized (sessionOnlineCatalog) {
+            sessionOnlineCatalog.clear();
+            sessionCatalogUrlKeys.clear();
+        }
+    }
+
+    private static Bitmap decodeSampledFile(String path, int maxDim) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            int sample = 1;
+            while (o.outWidth / sample > maxDim * 2 || o.outHeight / sample > maxDim * 2) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, o);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeSampledBytes(byte[] data, int maxDim) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            int sample = 1;
+            while (o.outWidth / sample > maxDim * 2 || o.outHeight / sample > maxDim * 2) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     public LogoManager(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -180,7 +226,7 @@ public class LogoManager {
 
     public void clearAllLogosAndNames() {
         synchronized (memCache) {
-            memCache.clear();
+            memCache.evictAll();
         }
         SharedPreferences.Editor ed = prefs.edit();
         for (String k : new HashSet<String>(prefs.getAll().keySet())) {
@@ -237,7 +283,7 @@ public class LogoManager {
         };
         for (File f : candidates) {
             if (f.exists() && f.length() > 100) {
-                Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+                Bitmap bmp = decodeSampledFile(f.getAbsolutePath(), 320);
                 if (bmp != null) {
                     synchronized (memCache) {
                         memCache.put(key, bmp);
@@ -275,7 +321,9 @@ public class LogoManager {
         int w = src.getWidth(), h = src.getHeight();
         if (w <= maxDim && h <= maxDim) return src;
         float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
-        return Bitmap.createScaledBitmap(src, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+        Bitmap scaled = Bitmap.createScaledBitmap(src, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+        if (scaled != src) src.recycle();
+        return scaled;
     }
 
     /**
@@ -864,7 +912,7 @@ public class LogoManager {
         List<StationCandidate> ready = new ArrayList<>();
         if (candidates == null || candidates.isEmpty()) return ready;
         int limit = Math.min(maxScan, candidates.size());
-        ExecutorService pool = Executors.newFixedThreadPool(6);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             List<Future<StationCandidate>> futures = new ArrayList<>();
             for (int i = 0; i < limit; i++) {
@@ -1174,7 +1222,7 @@ public class LogoManager {
                 }
                 is.close();
                 byte[] bytes = baos.toByteArray();
-                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                return decodeSampledBytes(bytes, 384);
             }
         } catch (Exception ignored) {
         } finally {
