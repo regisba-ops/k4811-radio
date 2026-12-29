@@ -180,6 +180,10 @@ public class PresetStore {
             }
         }
 
+        if (prefs.getBoolean(isAm ? "cleared_AM" : "cleared_FM", false)) {
+            return list;
+        }
+
         if (!list.isEmpty()) {
             return list;
         }
@@ -248,7 +252,10 @@ public class PresetStore {
         JSONArray arr = new JSONArray();
         for (String s : clean) arr.put(s);
         String key = isAm ? "station_list_AM" : "station_list_FM";
-        prefs.edit().putString(key, arr.toString()).apply();
+        prefs.edit()
+                .putString(key, arr.toString())
+                .putBoolean(isAm ? "cleared_AM" : "cleared_FM", clean.isEmpty())
+                .apply();
 
         // Also mirror to /sdcard/K4811/radio/radio.config.json
         try {
@@ -276,6 +283,14 @@ public class PresetStore {
                 b.put("M" + (i + 1), Double.parseDouble(clean.get(i)));
             }
             bands.put(bk, b);
+            if (clean.isEmpty()) {
+                if (isAm) {
+                    bands.remove("AM2");
+                } else {
+                    bands.remove("FM2");
+                    bands.remove("FM3");
+                }
+            }
             File parent = f.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
             FileOutputStream fos = new FileOutputStream(f);
@@ -283,6 +298,24 @@ public class PresetStore {
             fos.flush();
             fos.close();
         } catch (Exception ignored) {
+        }
+    }
+
+    public void clearStationList(boolean isAm) {
+        saveStationList(isAm, new ArrayList<String>());
+        // Also remove cleared band stations from the 6 Home Favorites so stale tiles disappear
+        List<HomeFavStation> favs = loadHomeFavorites();
+        List<HomeFavStation> kept = new ArrayList<>();
+        boolean changed = false;
+        for (HomeFavStation h : favs) {
+            if (h.isAm == isAm) {
+                changed = true;
+            } else {
+                kept.add(h);
+            }
+        }
+        if (changed) {
+            saveHomeFavorites(kept);
         }
     }
 

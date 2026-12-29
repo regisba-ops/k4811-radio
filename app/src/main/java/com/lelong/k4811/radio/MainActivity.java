@@ -33,6 +33,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -57,7 +58,12 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int GRID_COLS = 6;
+    private static final int REQ_PICK_GALLERY_IMAGE = 202;
     private static final String[] BAND_NAMES = new String[]{"FM1", "FM2", "FM3", "AM1", "AM2"};
+
+    private String pendingGalleryKey = "";
+    private String pendingGalleryFreq = "";
+    private String pendingGalleryName = "";
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newFixedThreadPool(3);
@@ -106,7 +112,7 @@ public class MainActivity extends Activity {
     private Runnable scanIdleFinishRunnable;
 
     // UI elements
-    private TextView tvBandBadge, tvStatusBadge, tvCityBtn, tvAutoLogoBtn, btnBatchLogos, btnScanAll, btnHomeFavs;
+    private TextView tvBandBadge, tvStatusBadge, tvCityBtn, tvAutoLogoBtn, btnBatchLogos, btnScanAll, btnClearStations, btnHomeFavs;
     private TextView btnModeFm, btnModeWeb;
     private LinearLayout fmHeroContainer, webHeroContainer, webCatRow;
     private ImageView ivWebLogo;
@@ -840,13 +846,13 @@ public class MainActivity extends Activity {
         } else {
             ivStationLogo.setImageBitmap(null);
             ivStationLogo.setVisibility(View.GONE);
-            tvLogoPlaceholder.setText(freqDisp + "\n" + (am ? "AM" : "FM"));
+            tvLogoPlaceholder.setText(freqDisp + "\n🔍 Logo");
             tvLogoPlaceholder.setVisibility(View.VISIBLE);
             if (allowAutoFetch && !isFullScanning && logoManager.isAutoFetchEnabled() && !key.equals(lastAutoFetchKey)) {
                 lastAutoFetchKey = key;
                 triggerAutoLogoFetch(am, freqDisp, currentRdsPs, key);
             } else if (!isFullScanning) {
-                tvLogoHint.setText("Sem logo salva • Toque na foto para buscar online");
+                tvLogoHint.setText("Sem logo • Toque no ícone para escolher online ou da central/SD");
             }
         }
         highlightActiveStation(freqDisp);
@@ -883,22 +889,137 @@ public class MainActivity extends Activity {
 
     private void openOnlineLogoPicker(final boolean am, final String freqDisp, final String rdsHint) {
         final String key = LogoManager.makeKey(am, freqDisp);
-        Toast.makeText(this, "Buscando emissoras para " + freqDisp + " na internet...", Toast.LENGTH_SHORT).show();
-        tvLogoHint.setText("Pesquisando emissoras para " + freqDisp + "...");
+        String savedName = logoManager.getSavedStationName(key);
+        String bestHint = !TextUtils.isEmpty(savedName) ? savedName : (rdsHint == null ? "" : rdsHint.trim());
 
-        bg.execute(new Runnable() {
-            @Override
-            public void run() {
-                final List<LogoManager.StationCandidate> rawCandidates = logoManager.searchCandidatesRichOnline(am, freqDisp, rdsHint);
-                final List<LogoManager.StationCandidate> ready = logoManager.downloadPreviewsParallel(rawCandidates, 24, 16);
-                uiHandler.post(new Runnable() {
+        LogoPickerDialog picker = new LogoPickerDialog(
+                this, logoManager, am, freqDisp, bestHint,
+                new LogoPickerDialog.OnLogoChosenListener() {
                     @Override
-                    public void run() {
-                        showCandidateDialog(key, freqDisp, ready);
+                    public void onLogoSaved(String savedKey, Bitmap bitmap, String stationName) {
+                        refreshCurrentStationUi(false);
+                        rebuildStationGrid();
+                        notifyLauncherHomeFavsChanged();
+                        Toast.makeText(MainActivity.this,
+                                "Logo aplicada: " + (TextUtils.isEmpty(stationName) ? freqDisp : stationName),
+                                Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public void onRequestSystemGallery(String reqKey, String reqFreq, String curName) {
+                        launchSystemImagePicker(reqKey, reqFreq, curName);
                     }
                 });
+        picker.show();
+    }
+
+    private void launchSystemImagePicker(String key, String freqDisp, String currentName) {
+        pendingGalleryKey = key;
+        pendingGalleryFreq = freqDisp;
+        pendingGalleryName = currentName == null ? "" : currentName;
+        try {
+            Intent pick = new Intent(Build.VERSION.SDK_INT >= 19 ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("image/*");
+            startActivityForResult(Intent.createChooser(pick, "Selecionar Imagem da Logomarca"), REQ_PICK_GALLERY_IMAGE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Galeria do sistema indisponível nesta central. Use o navegador de pastas interno!", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_GALLERY_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final android.net.Uri uri = data.getData();
+            final String targetKey = pendingGalleryKey;
+            final String targetFreq = pendingGalleryFreq;
+            if (TextUtils.isEmpty(targetKey)) return;
+            Toast.makeText(this, "Carregando imagem selecionada...", Toast.LENGTH_SHORT).show();
+            bg.execute(new Runnable() {
+                @Override public void run() {
+                    final Bitmap bmp = logoManager.decodeImageFromUri(uri, 512);
+                    uiHandler.post(new Runnable() {
+                        @Override public void run() {
+                            if (bmp == null) {
+                                Toast.makeText(MainActivity.this, "Não foi possível ler a imagem escolhida.", Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            logoManager.saveLogo(targetKey, bmp);
+                            refreshCurrentStationUi(false);
+                            rebuildStationGrid();
+                            notifyLauncherHomeFavsChanged();
+                            Toast.makeText(MainActivity.this, "Logo da galeria aplicada para " + targetFreq + "!", Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void confirmClearAllStationsDialog() {
+        final boolean am = isAmBand(currentBand);
+        final String bandLbl = am ? "AM" : "FM";
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(8));
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+
+        TextView msg = new TextView(this);
+        msg.setText("Deseja apagar todas as " + stationList.size() + " rádios " + bandLbl
+                + " da lista para poder escanear novamente do zero?\n\n"
+                + "Você pode escolher 'Apagar e Escanear' para limpar e iniciar a nova busca automaticamente.");
+        msg.setTextColor(Color.parseColor("#E6EDF3"));
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        msg.setPadding(0, 0, 0, dp(12));
+        box.addView(msg);
+
+        final CheckBox cbClearLogos = new CheckBox(this);
+        cbClearLogos.setText("Também apagar logomarcas e nomes salvos");
+        cbClearLogos.setTextColor(Color.parseColor("#FFB74D"));
+        cbClearLogos.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cbClearLogos.setChecked(false);
+        box.addView(cbClearLogos);
+
+        new AlertDialog.Builder(this)
+                .setTitle("🗑 Apagar Rádios " + bandLbl + " Escaneadas")
+                .setView(box)
+                .setPositiveButton("Apagar e Escanear", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        performClearStations(am, cbClearLogos.isChecked());
+                        toggleFullScanAndLogos();
+                    }
+                })
+                .setNeutralButton("Só Apagar Lista", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        performClearStations(am, cbClearLogos.isChecked());
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void performClearStations(boolean am, boolean alsoClearLogos) {
+        if (isFullScanning) {
+            cancelScanTimers();
+            isFullScanning = false;
+            updateScanButtonUi();
+        }
+        if (alsoClearLogos) {
+            for (String f : stationList) {
+                logoManager.clearStationLogoAndName(LogoManager.makeKey(am, f));
             }
-        });
+        }
+        stationList.clear();
+        presetStore.clearStationList(am);
+        lastAutoFetchKey = "";
+        rebuildStationGrid();
+        refreshCurrentStationUi(false);
+        updateHomeFavsBadge();
+        notifyLauncherHomeFavsChanged();
+        String bandLbl = am ? "AM" : "FM";
+        tvLogoHint.setText("Todas as rádios " + bandLbl + " foram apagadas. Toque em 'Escanear FM' para buscar novamente.");
+        Toast.makeText(this, "Rádios " + bandLbl + " apagadas! Pronto para novo scan.", Toast.LENGTH_LONG).show();
     }
 
     private void showCandidateDialog(final String key, final String freqDisp, List<LogoManager.StationCandidate> candidates) {
@@ -1306,20 +1427,53 @@ public class MainActivity extends Activity {
         orLp.topMargin = dp(8);
         optRow.setLayoutParams(orLp);
 
-        Button btnSearchLogos = makeControlBtn("🔍 Pesquisar Logomarcas pelo Nome", "#1C2541", "#00D4FF");
-        btnSearchLogos.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f));
+        Button btnSearchLogos = makeControlBtn("🔍 Buscar Online", "#1C2541", "#00D4FF");
+        btnSearchLogos.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f));
+
+        Button btnLocalImg = makeControlBtn("📁 Da Central/SD", "#0F2F24", "#2EE59D");
+        LinearLayout.LayoutParams liLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f);
+        liLp.leftMargin = dp(6);
+        btnLocalImg.setLayoutParams(liLp);
+        btnLocalImg.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String qFreq = etFreq.getText().toString().trim();
+                DeviceImageBrowserDialog browser = new DeviceImageBrowserDialog(
+                        MainActivity.this, logoManager,
+                        TextUtils.isEmpty(qFreq) ? "Nova Rádio" : qFreq,
+                        new DeviceImageBrowserDialog.OnImageSelectedListener() {
+                            @Override public void onImagePicked(Bitmap bitmap, String suggestedName, java.io.File sourceFile) {
+                                selectedBmp[0] = bitmap;
+                                clearLogoRequested[0] = false;
+                                if (TextUtils.isEmpty(etName.getText().toString().trim()) && !TextUtils.isEmpty(suggestedName)) {
+                                    etName.setText(suggestedName);
+                                }
+                                refreshPreview.run();
+                                Toast.makeText(MainActivity.this, "Imagem selecionada da central! Toque em 'Salvar Rádio'.", Toast.LENGTH_SHORT).show();
+                            }
+                            @Override public void onRequestSystemGallery() {
+                                String fStr = etFreq.getText().toString().trim().replace(',', '.');
+                                if (!TextUtils.isEmpty(fStr)) {
+                                    launchSystemImagePicker(LogoManager.makeKey(selAm[0], fStr), fStr, etName.getText().toString().trim());
+                                } else {
+                                    Toast.makeText(MainActivity.this, "Informe a frequência primeiro para usar a galeria do sistema.", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        });
+                browser.show();
+            }
+        });
 
         final Button btnPinHome = makeControlBtn(
-                pinToHome[0] ? "★ Na Tela Principal (ON)" : "☆ Fixar na Tela Principal",
+                pinToHome[0] ? "★ Home (ON)" : "☆ Fixar Home",
                 pinToHome[0] ? "#3B2B16" : "#161B22",
                 pinToHome[0] ? "#FFB74D" : "#8B949E");
-        LinearLayout.LayoutParams phLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        phLp.leftMargin = dp(8);
+        LinearLayout.LayoutParams phLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f);
+        phLp.leftMargin = dp(6);
         btnPinHome.setLayoutParams(phLp);
         btnPinHome.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 pinToHome[0] = !pinToHome[0];
-                btnPinHome.setText(pinToHome[0] ? "★ Na Tela Principal (ON)" : "☆ Fixar na Tela Principal");
+                btnPinHome.setText(pinToHome[0] ? "★ Home (ON)" : "☆ Fixar Home");
                 btnPinHome.setBackground(makeRoundedBg(pinToHome[0] ? "#3B2B16" : "#161B22",
                         pinToHome[0] ? "#FFB74D" : "#30363D", 10, 1));
                 btnPinHome.setTextColor(Color.parseColor(pinToHome[0] ? "#FFB74D" : "#8B949E"));
@@ -1327,6 +1481,7 @@ public class MainActivity extends Activity {
         });
 
         optRow.addView(btnSearchLogos);
+        optRow.addView(btnLocalImg);
         optRow.addView(btnPinHome);
         formCol.addView(optRow);
         topRow.addView(formCol);
@@ -2249,6 +2404,14 @@ public class MainActivity extends Activity {
         });
         topBar.addView(btnScanAll);
 
+        btnClearStations = makePill("🗑 Apagar", "#2D1B1B", "#F85149", 12, true);
+        btnClearStations.setBackground(makeRoundedBg("#2D1B1B", "#6E2D2D", 16, 1));
+        addMarginStart(btnClearStations, 6);
+        btnClearStations.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmClearAllStationsDialog(); }
+        });
+        topBar.addView(btnClearStations);
+
         TextView btnOta = makePill("Atualizar", "#162436", "#00D4FF", 12, true);
         addMarginStart(btnOta, 6);
         btnOta.setOnClickListener(new View.OnClickListener() {
@@ -2309,7 +2472,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         tvLogoPlaceholder.setGravity(Gravity.CENTER);
         tvLogoPlaceholder.setTextColor(Color.parseColor("#00D4FF"));
-        tvLogoPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        tvLogoPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, isPort ? 16 : 20);
         tvLogoPlaceholder.setTypeface(null, Typeface.BOLD);
         logoBox.addView(tvLogoPlaceholder);
         hero.addView(logoBox);
@@ -2493,11 +2656,65 @@ public class MainActivity extends Activity {
     private void rebuildStationGrid() {
         stationGridContainer.removeAllViews();
         stationCards.clear();
-        boolean am = isAmBand(currentBand);
+        final boolean am = isAmBand(currentBand);
         String curDisp = formatFreq(am, currentFreqRaw);
         int total = stationList.size();
         tvListHeader.setText("Emissoras " + (am ? "AM" : "FM") + " (" + total
-                + ") — toque para sintonizar • segure para trocar logo ou remover");
+                + ") — toque na rádio p/ sintonizar • toque no ícone 🔍 p/ escolher logo • segure p/ opções");
+
+        if (total == 0) {
+            LinearLayout emptyBox = new LinearLayout(this);
+            emptyBox.setOrientation(LinearLayout.VERTICAL);
+            emptyBox.setGravity(Gravity.CENTER);
+            emptyBox.setPadding(dp(20), dp(28), dp(20), dp(28));
+            emptyBox.setBackground(makeRoundedBg("#161B22", "#30363D", 14, 1));
+            LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            eblp.topMargin = dp(8);
+            emptyBox.setLayoutParams(eblp);
+
+            TextView tEmpty = new TextView(this);
+            tEmpty.setText("Lista de rádios " + (am ? "AM" : "FM") + " vazia");
+            tEmpty.setTextColor(Color.WHITE);
+            tEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            tEmpty.setTypeface(null, Typeface.BOLD);
+            tEmpty.setGravity(Gravity.CENTER);
+            emptyBox.addView(tEmpty);
+
+            TextView tSub = new TextView(this);
+            tSub.setText("Toque no botão abaixo para escanear todas as emissoras disponíveis novamente ou cadastre manualmente:");
+            tSub.setTextColor(Color.parseColor("#8B949E"));
+            tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tSub.setGravity(Gravity.CENTER);
+            tSub.setPadding(0, dp(6), 0, dp(14));
+            emptyBox.addView(tSub);
+
+            LinearLayout actRow = new LinearLayout(this);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+            actRow.setGravity(Gravity.CENTER);
+
+            Button bScanNow = makeControlBtn("📡 Escanear Rádios Agora", "#FF9500", "#0D1117");
+            bScanNow.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { toggleFullScanAndLogos(); }
+            });
+            actRow.addView(bScanNow);
+
+            Button bAddMan = makeControlBtn("+ Cadastrar Rádio", "#0F2F24", "#3FB950");
+            LinearLayout.LayoutParams amlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            amlp.leftMargin = dp(10);
+            bAddMan.setLayoutParams(amlp);
+            bAddMan.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    openRegisterOrEditStationDialog(am, formatFreq(am, currentFreqRaw), currentRdsPs, false);
+                }
+            });
+            actRow.addView(bAddMan);
+            emptyBox.addView(actRow);
+
+            stationGridContainer.addView(emptyBox);
+            return;
+        }
 
         int cols = ScreenOrientationHelper.isPortrait(this) ? 3 : GRID_COLS;
         int rows = (total + cols - 1) / cols;
@@ -2522,7 +2739,7 @@ public class MainActivity extends Activity {
 
                 final String freqDisp = stationList.get(idx);
                 String key = LogoManager.makeKey(am, freqDisp);
-                String name = logoManager.getSavedStationName(key);
+                final String name = logoManager.getSavedStationName(key);
                 Bitmap bmp = logoManager.loadLocalLogo(key);
                 boolean active = curDisp.equals(freqDisp);
                 int homeSlot = presetStore.getHomeFavoriteSlot(am, freqDisp);
@@ -2544,12 +2761,32 @@ public class MainActivity extends Activity {
                     icon.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
                     icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     icon.setImageBitmap(bmp);
+                    icon.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            openOnlineLogoPicker(am, freqDisp, name);
+                        }
+                    });
                     card.addView(icon);
+                } else {
+                    TextView missingIcon = new TextView(this);
+                    missingIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
+                    missingIcon.setGravity(Gravity.CENTER);
+                    missingIcon.setText("🔍\nLogo");
+                    missingIcon.setTextColor(Color.parseColor("#00D4FF"));
+                    missingIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                    missingIcon.setTypeface(null, Typeface.BOLD);
+                    missingIcon.setBackground(makeRoundedBg("#102130", "#00D4FF", 10, 1));
+                    missingIcon.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            openOnlineLogoPicker(am, freqDisp, name);
+                        }
+                    });
+                    card.addView(missingIcon);
                 }
 
                 LinearLayout txtCol = new LinearLayout(this);
                 txtCol.setOrientation(LinearLayout.VERTICAL);
-                txtCol.setPadding(bmp != null ? dp(8) : dp(4), 0, 0, 0);
+                txtCol.setPadding(dp(8), 0, 0, 0);
                 txtCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView tf = new TextView(this);
@@ -2747,6 +2984,7 @@ public class MainActivity extends Activity {
             btnBatchLogos.setVisibility(View.GONE);
             if (btnHomeFavs != null) btnHomeFavs.setVisibility(View.GONE);
             btnScanAll.setVisibility(View.GONE);
+            if (btnClearStations != null) btnClearStations.setVisibility(View.GONE);
 
             fmHeroContainer.setVisibility(View.GONE);
             webHeroContainer.setVisibility(View.VISIBLE);
@@ -2772,6 +3010,7 @@ public class MainActivity extends Activity {
             btnBatchLogos.setVisibility(View.VISIBLE);
             if (btnHomeFavs != null) btnHomeFavs.setVisibility(View.VISIBLE);
             btnScanAll.setVisibility(View.VISIBLE);
+            if (btnClearStations != null) btnClearStations.setVisibility(View.VISIBLE);
 
             fmHeroContainer.setVisibility(View.VISIBLE);
             webHeroContainer.setVisibility(View.GONE);

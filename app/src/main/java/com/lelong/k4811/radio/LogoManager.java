@@ -87,6 +87,8 @@ public class LogoManager {
     private final Context ctx;
     private final SharedPreferences prefs;
     private final Map<String, Bitmap> memCache = new HashMap<>();
+    private final List<StationCandidate> sessionOnlineCatalog = new ArrayList<>();
+    private final Set<String> sessionCatalogUrlKeys = new HashSet<>();
 
     public LogoManager(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -621,11 +623,159 @@ public class LogoManager {
         }
 
         for (String q : extraQueries) {
-            if (combined.size() >= 24) break;
-            List<StationCandidate> web = searchBingLogos(q, TextUtils.isEmpty(bestRegionalName) ? ("Rádio " + freqDisplay + " " + band) : bestRegionalName, 10, seenUrls);
+            if (combined.size() >= 32) break;
+            List<StationCandidate> web = searchBingLogos(q, TextUtils.isEmpty(bestRegionalName) ? ("Rádio " + freqDisplay + " " + band) : bestRegionalName, 12, seenUrls);
             combined.addAll(web);
         }
+
+        // If still few candidates, enrich with popular Brazilian/regional stations so user can filter & browse!
+        if (combined.size() < 12) {
+            List<StationCandidate> regional = searchRegionalDirectoryLogos(isAm, 24 - combined.size(), seenUrls);
+            combined.addAll(regional);
+        }
         return combined;
+    }
+
+    /**
+     * Fetches a broad catalog of real Brazilian/regional radio station logos (user's state first, then top BR)
+     * so users always have plenty of logos to filter by name or step through one-by-one.
+     */
+    public List<StationCandidate> searchRegionalDirectoryLogos(boolean isAm, int maxAdd, Set<String> seenUrls) {
+        List<StationCandidate> out = new ArrayList<>();
+        if (maxAdd <= 0) return out;
+        if (seenUrls == null) seenUrls = new LinkedHashSet<>();
+
+        String rawState = getState();
+        String rawCity = getCity();
+        List<String> queries = new ArrayList<>();
+        if (!TextUtils.isEmpty(rawCity) && rawCity.length() >= 3) {
+            queries.add("countrycode=BR&limit=30&hidebroken=true&order=clickcount&reverse=true&name=" + urlEnc(rawCity));
+        }
+        if (!TextUtils.isEmpty(rawState)) {
+            String canonSt = canonicalStateName(rawState);
+            queries.add("countrycode=BR&state=" + urlEnc(canonSt) + "&limit=45&hidebroken=true&order=clickcount&reverse=true");
+            String asciiSt = stripAccents(canonSt);
+            if (!asciiSt.equals(canonSt)) {
+                queries.add("countrycode=BR&state=" + urlEnc(asciiSt) + "&limit=45&hidebroken=true&order=clickcount&reverse=true");
+            }
+        }
+        queries.add("countrycode=BR&limit=50&hidebroken=true&order=clickcount&reverse=true");
+
+        for (String q : queries) {
+            if (out.size() >= maxAdd) break;
+            String resp = queryRadioBrowser(q);
+            if (TextUtils.isEmpty(resp)) continue;
+            try {
+                JSONArray arr = new JSONArray(resp);
+                for (int i = 0; i < arr.length() && out.size() < maxAdd; i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    String name = o.optString("name", "").trim();
+                    if (TextUtils.isEmpty(name)) continue;
+                    String fav = o.optString("favicon", "").trim();
+                    if (!(fav.startsWith("http://") || fav.startsWith("https://")) || isUnsupportedImageUrl(fav)) {
+                        fav = "";
+                    }
+                    String homeFav = buildGoogleFaviconUrl(o.optString("homepage", "").trim());
+                    String pick = !TextUtils.isEmpty(fav) ? fav : homeFav;
+                    if (TextUtils.isEmpty(pick)) continue;
+                    if (!seenUrls.add(canonicalImageKey(pick))) continue;
+
+                    StationCandidate sc = new StationCandidate();
+                    sc.name = name;
+                    sc.state = o.optString("state", "Brasil").trim();
+                    sc.tags = o.optString("tags", isAm ? "AM" : "FM").trim();
+                    sc.favicon = pick;
+                    sc.fallbackUrl = (!TextUtils.isEmpty(fav) && !TextUtils.isEmpty(homeFav)) ? homeFav : "";
+                    sc.sourceLabel = "Diretório BR";
+                    out.add(sc);
+                }
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    public void rememberOnlineCandidates(List<StationCandidate> list) {
+        if (list == null) return;
+        synchronized (sessionOnlineCatalog) {
+            for (StationCandidate c : list) {
+                if (c == null || c.preview == null || c.preview.isRecycled()) continue;
+                String k = !TextUtils.isEmpty(c.favicon) ? canonicalImageKey(c.favicon) : (normalize(c.name) + "|" + c.preview.getWidth());
+                if (sessionCatalogUrlKeys.add(k)) {
+                    sessionOnlineCatalog.add(c);
+                    if (sessionOnlineCatalog.size() > 120) {
+                        sessionOnlineCatalog.remove(0);
+                    }
+                }
+            }
+        }
+    }
+
+    public List<StationCandidate> getSessionOnlineCatalog() {
+        synchronized (sessionOnlineCatalog) {
+            List<StationCandidate> copy = new ArrayList<>();
+            for (StationCandidate c : sessionOnlineCatalog) {
+                if (c != null && c.preview != null && !c.preview.isRecycled()) {
+                    copy.add(c);
+                }
+            }
+            return copy;
+        }
+    }
+
+    /** Safely loads a local image file from internal storage, SD card or USB drive scaled down to maxDim. */
+    public Bitmap decodeLocalImageFile(File file, int maxDim) {
+        if (file == null || !file.exists() || !file.isFile() || file.length() <= 0) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            int longest = Math.max(bounds.outWidth, bounds.outHeight);
+            while (longest / (sample * 2) >= maxDim) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            return bmp != null ? scaleDown(bmp, maxDim) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Safely loads an image from an Android content:// URI (system gallery / document picker). */
+    public Bitmap decodeImageFromUri(android.net.Uri uri, int maxDim) {
+        if (uri == null) return null;
+        InputStream is1 = null;
+        InputStream is2 = null;
+        try {
+            is1 = ctx.getContentResolver().openInputStream(uri);
+            if (is1 == null) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(is1, null, bounds);
+            is1.close();
+            is1 = null;
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
+            int sample = 1;
+            int longest = Math.max(bounds.outWidth, bounds.outHeight);
+            while (longest / (sample * 2) >= maxDim) {
+                sample *= 2;
+            }
+            is2 = ctx.getContentResolver().openInputStream(uri);
+            if (is2 == null) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeStream(is2, null, opts);
+            return bmp != null ? scaleDown(bmp, maxDim) : null;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            try { if (is1 != null) is1.close(); } catch (Exception ignored) {}
+            try { if (is2 != null) is2.close(); } catch (Exception ignored) {}
+        }
     }
 
     /**
@@ -745,6 +895,7 @@ public class LogoManager {
         } finally {
             pool.shutdownNow();
         }
+        rememberOnlineCandidates(ready);
         return ready;
     }
 
