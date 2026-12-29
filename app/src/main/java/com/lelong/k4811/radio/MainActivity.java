@@ -290,6 +290,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ScreenOrientationHelper.applyToActivity(this);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -337,8 +338,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        buildUi();
+        loadStationsForCurrentBand();
+        refreshCurrentStationUi(false);
+        updateCityBadge();
+        updateAutoLogoBadge();
+        updateHomeFavsBadge();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        ScreenOrientationHelper.applyToActivity(this);
         if (isOnlineMode) {
             activateArmMediaAudioSource();
         } else {
@@ -2147,17 +2160,19 @@ public class MainActivity extends Activity {
 
     // ---- UI Construction ----
     private void buildUi() {
+        boolean isPort = ScreenOrientationHelper.isPortrait(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0D1117"));
-        root.setPadding(dp(16), dp(10), dp(16), dp(10));
+        root.setPadding(dp(isPort ? 10 : 16), dp(10), dp(isPort ? 10 : 16), dp(10));
 
-        // 1. TOP BAR
+        // 1. TOP BAR (Scrollable single strip in Portrait so no button is ever clipped!)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                isPort ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         btnModeFm = makePill("FM / AM", "#00D4FF", "#0D1117", 13, true);
         btnModeFm.setOnClickListener(new View.OnClickListener() {
@@ -2184,12 +2199,15 @@ public class MainActivity extends Activity {
         addMarginStart(tvStatusBadge, 6);
         topBar.addView(tvStatusBadge);
 
-        View spacer = new View(this);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
-        topBar.addView(spacer);
+        if (!isPort) {
+            View spacer = new View(this);
+            spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+            topBar.addView(spacer);
+        }
 
         tvCityBtn = makePill("Cidade: Auto", "#161B22", "#E6EDF3", 12, false);
         tvCityBtn.setBackground(makeRoundedBg("#161B22", "#30363D", 16, 1));
+        if (isPort) addMarginStart(tvCityBtn, 6);
         tvCityBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openCityDialog(); }
         });
@@ -2238,23 +2256,38 @@ public class MainActivity extends Activity {
         });
         topBar.addView(btnOta);
 
-        root.addView(topBar);
+        if (isPort) {
+            android.widget.HorizontalScrollView topScroll = new android.widget.HorizontalScrollView(this);
+            topScroll.setHorizontalScrollBarEnabled(false);
+            topScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            topScroll.addView(topBar);
+            root.addView(topScroll);
+        } else {
+            root.addView(topBar);
+        }
 
         // 2. CENTER HERO CARD (FM / AM HARDWARE)
         LinearLayout hero = new LinearLayout(this);
         fmHeroContainer = hero;
-        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setOrientation(isPort ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(16), dp(10), dp(16), dp(10));
+        hero.setPadding(dp(isPort ? 12 : 16), dp(10), dp(isPort ? 12 : 16), dp(10));
         hero.setBackground(makeRoundedBg("#161B22", "#26303D", 16, 2));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+                ViewGroup.LayoutParams.MATCH_PARENT, isPort ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, isPort ? 0f : 1.0f);
         heroLp.topMargin = dp(8);
         heroLp.bottomMargin = dp(6);
         hero.setLayoutParams(heroLp);
 
         FrameLayout logoBox = new FrameLayout(this);
-        logoBox.setLayoutParams(new LinearLayout.LayoutParams(dp(150), dp(150)));
+        int logoSz = dp(isPort ? 108 : 150);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(logoSz, logoSz);
+        if (isPort) {
+            lbLp.gravity = Gravity.CENTER_HORIZONTAL;
+            lbLp.bottomMargin = dp(6);
+        }
+        logoBox.setLayoutParams(lbLp);
         logoBox.setBackground(makeRoundedBg("#0D1117", "#00D4FF", 18, 2));
         logoBox.setPadding(dp(6), dp(6), dp(6), dp(6));
         logoBox.setOnClickListener(new View.OnClickListener() {
@@ -2283,8 +2316,10 @@ public class MainActivity extends Activity {
 
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setPadding(dp(18), 0, 0, 0);
-        rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        rightCol.setPadding(dp(isPort ? 0 : 18), 0, 0, 0);
+        rightCol.setLayoutParams(isPort
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         rightCol.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout freqRow = new LinearLayout(this);
@@ -2464,7 +2499,8 @@ public class MainActivity extends Activity {
         tvListHeader.setText("Emissoras " + (am ? "AM" : "FM") + " (" + total
                 + ") — toque para sintonizar • segure para trocar logo ou remover");
 
-        int rows = (total + GRID_COLS - 1) / GRID_COLS;
+        int cols = ScreenOrientationHelper.isPortrait(this) ? 3 : GRID_COLS;
+        int rows = (total + cols - 1) / cols;
         for (int row = 0; row < rows; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
@@ -2473,8 +2509,8 @@ public class MainActivity extends Activity {
             if (row > 0) rlp.topMargin = dp(8);
             r.setLayoutParams(rlp);
 
-            for (int col = 0; col < GRID_COLS; col++) {
-                final int idx = row * GRID_COLS + col;
+            for (int col = 0; col < cols; col++) {
+                final int idx = row * cols + col;
                 if (idx >= total) {
                     View empty = new View(this);
                     LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
@@ -2855,7 +2891,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        int cols = 4;
+        int cols = ScreenOrientationHelper.isPortrait(this) ? 2 : 4;
         int rows = (total + cols - 1) / cols;
         for (int r = 0; r < rows; r++) {
             LinearLayout row = new LinearLayout(this);
