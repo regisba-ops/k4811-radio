@@ -2563,45 +2563,36 @@ public class MainActivity extends Activity {
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
         ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        Button bSeekDown = makeControlBtn("<< Seek", "#21262D", "#FFFFFF");
+        // DRIVE-SAFE 2.0: 5 GIANT ergonomic buttons (62dp height, 10dp dead-zone gaps, bold 15-16sp!)
+        Button bSeekDown = makeControlBtn("⏮ Seek", "#21262D", "#FFFFFF");
+        bSeekDown.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         bSeekDown.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doSeek(false); } });
 
-        Button bStepDown = makeControlBtn("- 0.1", "#21262D", "#00D4FF");
+        Button bStepDown = makeControlBtn("− 0.1", "#21262D", "#00D4FF");
+        bStepDown.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         bStepDown.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { stepFrequency(-1); } });
 
         Button bStepUp = makeControlBtn("+ 0.1", "#21262D", "#00D4FF");
+        bStepUp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         bStepUp.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { stepFrequency(1); } });
 
-        Button bSeekUp = makeControlBtn("Seek >>", "#21262D", "#FFFFFF");
+        Button bSeekUp = makeControlBtn("Seek ⏭", "#21262D", "#FFFFFF");
+        bSeekUp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         bSeekUp.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doSeek(true); } });
 
-        Button bBand = makeControlBtn("Banda", "#21262D", "#FF9500");
-        bBand.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doChangeBand(); } });
-
-        btnLoc = makeControlBtn("LOC", "#21262D", "#9CA3AF");
-        btnLoc.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                isLocOn = !isLocOn;
-                if (radioFeature != null) { try { radioFeature.setNearOn(isLocOn); } catch (Exception ignored) {} }
-                updateToggleButtons();
-            }
+        Button bBandMore = makeControlBtn("⚙ Banda", "#132A3E", "#FF9500");
+        bBandMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        bBandMore.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openRadioDriveSafeOptionsDialog(); }
         });
 
-        btnSt = makeControlBtn("ST", "#21262D", "#9CA3AF");
-        btnSt.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                isStereoOn = !isStereoOn;
-                if (radioFeature != null) { try { radioFeature.setStreroOn(isStereoOn); } catch (Exception ignored) {} }
-                updateToggleButtons();
-            }
-        });
+        btnLoc = null;
+        btnSt = null;
 
-        Button[] ctrls = new Button[]{bSeekDown, bStepDown, bStepUp, bSeekUp, bBand, btnLoc, btnSt};
+        Button[] ctrls = new Button[]{bSeekDown, bStepDown, bStepUp, bSeekUp, bBandMore};
         for (int i = 0; i < ctrls.length; i++) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-            if (i > 0) lp.leftMargin = dp(6);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(60), 1f);
+            if (i > 0) lp.leftMargin = dp(10);
             ctrls[i].setLayoutParams(lp);
             ctrlRow.addView(ctrls[i]);
         }
@@ -2716,14 +2707,14 @@ public class MainActivity extends Activity {
             return;
         }
 
-        int cols = ScreenOrientationHelper.isPortrait(this) ? 3 : GRID_COLS;
+        int cols = ScreenOrientationHelper.isPortrait(this) ? 2 : 3;
         int rows = (total + cols - 1) / cols;
         for (int row = 0; row < rows; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(76));
-            if (row > 0) rlp.topMargin = dp(8);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
+            if (row > 0) rlp.topMargin = dp(10);
             r.setLayoutParams(rlp);
 
             for (int col = 0; col < cols; col++) {
@@ -2731,7 +2722,7 @@ public class MainActivity extends Activity {
                 if (idx >= total) {
                     View empty = new View(this);
                     LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                    if (col > 0) elp.leftMargin = dp(8);
+                    if (col > 0) elp.leftMargin = dp(10);
                     empty.setLayoutParams(elp);
                     r.addView(empty);
                     continue;
@@ -2747,18 +2738,18 @@ public class MainActivity extends Activity {
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.HORIZONTAL);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(8), dp(6), dp(8), dp(6));
+                card.setPadding(dp(12), dp(8), dp(12), dp(8));
                 card.setBackground(makeRoundedBg(
                         active ? "#132A3E" : "#161B22",
                         active ? "#00D4FF" : (homeSlot > 0 ? "#FFB74D" : "#26303D"),
-                        12, (active || homeSlot > 0) ? 2 : 1));
+                        14, (active || homeSlot > 0) ? 2 : 1));
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                if (col > 0) clp.leftMargin = dp(8);
+                if (col > 0) clp.leftMargin = dp(10);
                 card.setLayoutParams(clp);
 
                 if (bmp != null) {
                     ImageView icon = new ImageView(this);
-                    icon.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+                    icon.setLayoutParams(new LinearLayout.LayoutParams(dp(60), dp(60)));
                     icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     icon.setImageBitmap(bmp);
                     icon.setOnClickListener(new View.OnClickListener() {
@@ -3455,6 +3446,74 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(dpVal);
         v.setLayoutParams(lp);
+    }
+
+    private void openRadioDriveSafeOptionsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("⚙ SINTONIA & OPÇÕES — DRIVE-SAFE 2.0");
+        ttl.setTextColor(Color.parseColor("#00D4FF"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        ttl.setTypeface(null, Typeface.BOLD);
+        ttl.setPadding(0, 0, 0, dp(12));
+        box.addView(ttl);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        final Object[][] items = new Object[][]{
+                {"📻 Trocar Banda (FM / AM)", "#FF9500", new Runnable() { @Override public void run() { doChangeBand(); } }},
+                {isLocOn ? "📡 LOC (Local): LIGADO" : "📡 LOC (Local): DESLIGADO", isLocOn ? "#2EE59D" : "#E6EDF3", new Runnable() { @Override public void run() {
+                    isLocOn = !isLocOn;
+                    if (radioFeature != null) { try { radioFeature.setNearOn(isLocOn); } catch (Exception ignored) {} }
+                    Toast.makeText(MainActivity.this, isLocOn ? "LOC ligado" : "LOC desligado", Toast.LENGTH_SHORT).show();
+                } }},
+                {isStereoOn ? "🎧 ST (Estéreo): LIGADO" : "🎧 ST (Estéreo): MONO", isStereoOn ? "#00D4FF" : "#E6EDF3", new Runnable() { @Override public void run() {
+                    isStereoOn = !isStereoOn;
+                    if (radioFeature != null) { try { radioFeature.setStreroOn(isStereoOn); } catch (Exception ignored) {} }
+                    Toast.makeText(MainActivity.this, isStereoOn ? "Estéreo ligado" : "Modo Mono", Toast.LENGTH_SHORT).show();
+                } }},
+                {"★ 6 Rádios Favoritas da Tela Principal", "#FFB74D", new Runnable() { @Override public void run() { openHomeFavoritesDialog(); } }},
+                {"📡 Escanear Rádios + Baixar Logos", "#2EE59D", new Runnable() { @Override public void run() { toggleFullScanAndLogos(); } }},
+                {"+ Cadastrar Rádio Manualmente", "#58A6FF", new Runnable() { @Override public void run() {
+                    boolean am = isAmBand(currentBand);
+                    openRegisterOrEditStationDialog(am, formatFreq(am, currentFreqRaw), currentRdsPs, false);
+                } }}
+        };
+
+        for (int r = 0; r < 3; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+            if (r > 0) rlp.topMargin = dp(10);
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < 2; c++) {
+                int idx = r * 2 + c;
+                final String lbl = (String) items[idx][0];
+                final String fg = (String) items[idx][1];
+                final Runnable act = (Runnable) items[idx][2];
+                Button b = makeControlBtn(lbl, "#161B22", fg);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (c > 0) blp.leftMargin = dp(10);
+                b.setLayoutParams(blp);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        act.run();
+                    }
+                });
+                row.addView(b);
+            }
+            box.addView(row);
+        }
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .show();
     }
 
     @Override
