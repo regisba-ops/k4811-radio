@@ -297,6 +297,9 @@ public class MainActivity extends Activity {
                 stepSavedStation(false);
             } else if ("com.regiscar.radio.ACTION_TOGGLE_MUTE".equals(act)) {
                 toggleRadioMute();
+            } else if ("com.regiscar.radio.ACTION_SET_MUTE".equals(act)) {
+                boolean wantMute = intent.getBooleanExtra("extra_mute", false);
+                setRadioExplicitMute(wantMute);
             }
         }
     };
@@ -337,6 +340,7 @@ public class MainActivity extends Activity {
                 @Override public void run() { openHomeFavoritesDialog(); }
             }, 350);
         }
+        handleVoiceTuneIntent(getIntent());
     }
 
     @Override
@@ -349,6 +353,77 @@ public class MainActivity extends Activity {
                 @Override public void run() { openHomeFavoritesDialog(); }
             }, 200);
         }
+        handleVoiceTuneIntent(intent);
+    }
+
+    private void handleVoiceTuneIntent(Intent intent) {
+        if (intent == null) return;
+        final String query = intent.getStringExtra("extra_voice_tune_query");
+        if (TextUtils.isEmpty(query)) return;
+        if (isOnlineMode) switchRadioMode(false);
+        uiHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                tuneByVoiceQuery(query);
+            }
+        }, 450);
+    }
+
+    private void tuneByVoiceQuery(String rawQuery) {
+        if (TextUtils.isEmpty(rawQuery)) return;
+        String q = rawQuery.trim().toLowerCase(new Locale("pt", "BR"));
+        // 1. Direct numeric frequency (e.g. "106.7", "99,5", "102.1")
+        String numCandidate = q.replace(',', '.').replaceAll("[^0-9.]", "");
+        if (!numCandidate.isEmpty()) {
+            try {
+                double mhz = Double.parseDouble(numCandidate);
+                if (mhz >= 87.5 && mhz <= 108.1) {
+                    String disp = String.format(Locale.US, "%.1f", mhz);
+                    tuneToDisplayFreq(disp);
+                    Toast.makeText(this, "🎤 Rádio sintonizada: " + disp + " FM", Toast.LENGTH_LONG).show();
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        // 2. Match saved stations (and Home Favorites) by saved station name or frequency
+        boolean am = isAmBand(currentBand);
+        try {
+            List<PresetStore.HomeFavStation> favs = presetStore.loadHomeFavorites();
+            for (PresetStore.HomeFavStation hf : favs) {
+                if (hf == null) continue;
+                String hay = ((hf.name == null ? "" : hf.name) + " " + hf.freq).toLowerCase(new Locale("pt", "BR"));
+                if (hay.contains(q)) {
+                    tuneToDisplayFreq(hf.freq);
+                    Toast.makeText(this, "🎤 Sintonizando " + (!TextUtils.isEmpty(hf.name) ? hf.name : hf.freq) + " (" + hf.freq + ")", Toast.LENGTH_LONG).show();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+        if (stationList != null) {
+            for (int i = 0; i < stationList.size(); i++) {
+                String disp = stationList.get(i);
+                String name = logoManager.getSavedStationName(LogoManager.makeKey(am, disp));
+                String hay = ((name == null ? "" : name) + " " + disp).toLowerCase(new Locale("pt", "BR"));
+                if (hay.contains(q)) {
+                    tuneToDisplayFreq(disp);
+                    Toast.makeText(this, "🎤 Sintonizando " + (!TextUtils.isEmpty(name) ? name : disp) + " (" + disp + ")", Toast.LENGTH_LONG).show();
+                    return;
+                }
+            }
+        }
+        Toast.makeText(this, "Rádio \"" + rawQuery + "\" não encontrada nas salvas. Sintonize ou escaneie FM.", Toast.LENGTH_LONG).show();
+    }
+
+    private void setRadioExplicitMute(boolean mute) {
+        isRadioMuted = mute;
+        if (isOnlineMode) {
+            if (mute && isWebPlaying) toggleWebPlayPause();
+            return;
+        }
+        try {
+            Intent m = new Intent("com.nwd.action.ACTION_SET_MUTE");
+            m.putExtra("extra_mute", mute);
+            sendBroadcast(m);
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -485,6 +560,7 @@ public class MainActivity extends Activity {
         f.addAction("com.regiscar.radio.ACTION_NEXT");
         f.addAction("com.regiscar.radio.ACTION_PREV");
         f.addAction("com.regiscar.radio.ACTION_TOGGLE_MUTE");
+        f.addAction("com.regiscar.radio.ACTION_SET_MUTE");
         registerReceiver(nwdBroadcastReceiver, f);
     }
 
@@ -2503,6 +2579,25 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { openRadioMoreToolsModal(); }
         });
         topBar.addView(btnMoreTools);
+
+        TextView btnHome = new TextView(this);
+        HomeButtonHelper.styleHomeButton(this, btnHome, "Home");
+        LinearLayout.LayoutParams hmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        hmLp.leftMargin = dp(8);
+        btnHome.setLayoutParams(hmLp);
+        btnHome.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    Intent h = new Intent(Intent.ACTION_MAIN);
+                    h.addCategory(Intent.CATEGORY_HOME);
+                    h.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(h);
+                } catch (Exception e) {
+                    finish();
+                }
+            }
+        });
+        topBar.addView(btnHome);
 
         root.addView(topBar);
 
