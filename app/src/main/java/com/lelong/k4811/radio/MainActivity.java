@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
     private final List<LinearLayout> stationCards = new ArrayList<>();
     private int currentPage = 0;
     private int currentPageStartIdx = 0;
+    private String lastHighlightedStationDisp = "";
     private boolean isReorderMode = false;
     private boolean scanMergeKeepOrder = false;
     private Toast activeStationToast;
@@ -3206,17 +3207,23 @@ public class MainActivity extends Activity {
         boolean am = isAmBand(currentBand);
         int perPage = presetStore != null ? presetStore.getStationsPerPage() : 6;
 
-        // Auto-flip page when tuning lands on a saved station on another page!
-        int foundGlobal = -1;
-        for (int i = 0; i < stationList.size(); i++) {
-            if (curDisp.equals(stationList.get(i))) { foundGlobal = i; break; }
-        }
-        if (foundGlobal >= 0 && !isReorderMode) {
-            int targetPage = foundGlobal / perPage;
-            if (targetPage != currentPage) {
-                currentPage = targetPage;
-                rebuildStationGrid();
-                return;
+        // ONLY auto-flip page when the tuned frequency ACTUALLY CHANGED to a new station!
+        // Never yank the user back to Page 1 during RDS/periodic callbacks while browsing other pages!
+        boolean freqChanged = curDisp != null && !curDisp.equals(lastHighlightedStationDisp);
+        if (curDisp != null) lastHighlightedStationDisp = curDisp;
+
+        if (freqChanged && !isReorderMode) {
+            int foundGlobal = -1;
+            for (int i = 0; i < stationList.size(); i++) {
+                if (curDisp.equals(stationList.get(i))) { foundGlobal = i; break; }
+            }
+            if (foundGlobal >= 0) {
+                int targetPage = foundGlobal / perPage;
+                if (targetPage != currentPage) {
+                    currentPage = targetPage;
+                    rebuildStationGrid();
+                    return;
+                }
             }
         }
 
