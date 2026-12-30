@@ -2424,114 +2424,86 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.parseColor("#0D1117"));
         root.setPadding(dp(isPort ? 10 : 16), dp(10), dp(isPort ? 10 : 16), dp(10));
 
-        // 1. TOP BAR (Scrollable single strip in Portrait so no button is ever clipped!)
+        // 1. TOP BAR — DRIVE-SAFE 3.0 (5 GIANT 46dp buttons + Grouped "☰ Mais" 3x3 Tools Modal!)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setLayoutParams(new LinearLayout.LayoutParams(
-                isPort ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
-        btnModeFm = makePill("FM / AM", "#00D4FF", "#0D1117", 13, true);
+        btnModeFm = makePill("📻 FM / AM", "#00D4FF", "#0D1117", 14, true);
+        btnModeFm.setGravity(Gravity.CENTER);
+        btnModeFm.setPadding(dp(14), dp(8), dp(14), dp(8));
+        btnModeFm.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
         btnModeFm.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchRadioMode(false); }
         });
         topBar.addView(btnModeFm);
 
-        btnModeWeb = makePill("Rádio Online", "#161B22", "#2EE59D", 13, true);
-        btnModeWeb.setBackground(makeRoundedBg("#161B22", "#2EE59D", 16, 1));
-        addMarginStart(btnModeWeb, 6);
+        btnModeWeb = makePill("🌐 Web Rádio", "#161B22", "#2EE59D", 14, true);
+        btnModeWeb.setBackground(makeRoundedBg("#161B22", "#2EE59D", 14, 1));
+        btnModeWeb.setGravity(Gravity.CENTER);
+        btnModeWeb.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams wmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        wmLp.leftMargin = dp(8);
+        btnModeWeb.setLayoutParams(wmLp);
         btnModeWeb.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchRadioMode(true); }
         });
         topBar.addView(btnModeWeb);
 
-        tvBandBadge = makePill("FM1", "#132A3E", "#00D4FF", 13, true);
-        addMarginStart(tvBandBadge, 8);
+        tvBandBadge = makePill("FM1", "#132A3E", "#00D4FF", 14, true);
+        tvBandBadge.setGravity(Gravity.CENTER);
+        tvBandBadge.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        bbLp.leftMargin = dp(8);
+        tvBandBadge.setLayoutParams(bbLp);
         tvBandBadge.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { doChangeBand(); }
         });
         topBar.addView(tvBandBadge);
 
-        tvStatusBadge = makePill("Conectando K4811...", "#1F2937", "#9CA3AF", 12, false);
-        addMarginStart(tvStatusBadge, 6);
+        tvStatusBadge = makePill("Conectando...", "#1F2937", "#9CA3AF", 12, false);
+        tvStatusBadge.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        sbLp.leftMargin = dp(8);
+        tvStatusBadge.setLayoutParams(sbLp);
+        if (isPort) tvStatusBadge.setVisibility(View.GONE);
         topBar.addView(tvStatusBadge);
 
-        if (!isPort) {
-            View spacer = new View(this);
-            spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
-            topBar.addView(spacer);
-        }
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+        topBar.addView(spacer);
 
-        tvCityBtn = makePill("Cidade: Auto", "#161B22", "#E6EDF3", 12, false);
-        tvCityBtn.setBackground(makeRoundedBg("#161B22", "#30363D", 16, 1));
-        if (isPort) addMarginStart(tvCityBtn, 6);
-        tvCityBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openCityDialog(); }
-        });
-        topBar.addView(tvCityBtn);
+        // Secondary actions cleanly grouped inside the giant 3x3 "☰ Mais" Drive-Safe modal!
+        tvCityBtn = null;
+        tvAutoLogoBtn = null;
+        btnBatchLogos = null;
+        btnHomeFavs = null;
+        btnClearStations = null;
 
-        tvAutoLogoBtn = makePill("Auto-Logo: ON", "#0F2F24", "#3FB950", 12, true);
-        addMarginStart(tvAutoLogoBtn, 6);
-        tvAutoLogoBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                logoManager.setAutoFetchEnabled(!logoManager.isAutoFetchEnabled());
-                updateAutoLogoBadge();
-            }
-        });
-        topBar.addView(tvAutoLogoBtn);
-
-        btnBatchLogos = makePill("Fotos", "#1C2541", "#58A6FF", 12, true);
-        addMarginStart(btnBatchLogos, 6);
-        btnBatchLogos.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                batchDownloadLogosForList(new ArrayList<>(stationList), isAmBand(currentBand));
-            }
-        });
-        topBar.addView(btnBatchLogos);
-
-        btnHomeFavs = makePill("★ Home (0/6)", "#3B2B16", "#FFB74D", 12, true);
-        btnHomeFavs.setBackground(makeRoundedBg("#3B2B16", "#FFB74D", 16, 1));
-        addMarginStart(btnHomeFavs, 6);
-        btnHomeFavs.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openHomeFavoritesDialog(); }
-        });
-        topBar.addView(btnHomeFavs);
-
-        btnScanAll = makePill("Escanear FM", "#FF9500", "#0D1117", 12, true);
-        addMarginStart(btnScanAll, 6);
+        btnScanAll = makePill("📡 Escanear FM", "#FF9500", "#0D1117", 14, true);
+        btnScanAll.setGravity(Gravity.CENTER);
+        btnScanAll.setPadding(dp(14), dp(8), dp(14), dp(8));
+        btnScanAll.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
         btnScanAll.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleFullScanAndLogos(); }
         });
         topBar.addView(btnScanAll);
 
-        btnClearStations = makePill("🗑 Apagar", "#2D1B1B", "#F85149", 12, true);
-        btnClearStations.setBackground(makeRoundedBg("#2D1B1B", "#6E2D2D", 16, 1));
-        addMarginStart(btnClearStations, 6);
-        btnClearStations.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { confirmClearAllStationsDialog(); }
+        TextView btnMoreTools = makePill("☰ Mais", "#162436", "#00D4FF", 14, true);
+        btnMoreTools.setBackground(makeRoundedBg("#162436", "#00D4FF", 14, 1));
+        btnMoreTools.setGravity(Gravity.CENTER);
+        btnMoreTools.setPadding(dp(16), dp(8), dp(16), dp(8));
+        LinearLayout.LayoutParams mtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        mtLp.leftMargin = dp(8);
+        btnMoreTools.setLayoutParams(mtLp);
+        btnMoreTools.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openRadioMoreToolsModal(); }
         });
-        topBar.addView(btnClearStations);
+        topBar.addView(btnMoreTools);
 
-        TextView btnOta = makePill("Atualizar", "#162436", "#00D4FF", 12, true);
-        addMarginStart(btnOta, 6);
-        btnOta.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openUpdatesDialog(); }
-        });
-        topBar.addView(btnOta);
-
-        if (isPort) {
-            android.widget.HorizontalScrollView topScroll = new android.widget.HorizontalScrollView(this);
-            topScroll.setHorizontalScrollBarEnabled(false);
-            topScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            topScroll.addView(topBar);
-            root.addView(topScroll);
-        } else {
-            root.addView(topBar);
-        }
+        root.addView(topBar);
 
         // 2. CENTER HERO CARD (FM / AM HARDWARE)
         LinearLayout hero = new LinearLayout(this);
@@ -2618,6 +2590,8 @@ public class MainActivity extends Activity {
         freqRow.addView(freqSpacer);
 
         Button btnSaveCur = makeControlBtn("+ Cadastrar Rádio", "#0F2F24", "#3FB950");
+        btnSaveCur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        btnSaveCur.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         btnSaveCur.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 boolean am = isAmBand(currentBand);
@@ -2630,8 +2604,9 @@ public class MainActivity extends Activity {
         freqRow.addView(btnSaveCur);
 
         Button btnPickLogo = makeControlBtn("Trocar Logo", "#1C2541", "#58A6FF");
+        btnPickLogo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         LinearLayout.LayoutParams plLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         plLp.leftMargin = dp(8);
         btnPickLogo.setLayoutParams(plLp);
         btnPickLogo.setOnClickListener(new View.OnClickListener() {
@@ -2855,7 +2830,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { openDirectFrequencyKeypad(); }
         });
 
-        int btnH = dp(44);
+        int btnH = dp(50);
         if (isPort) {
             LinearLayout row1 = new LinearLayout(this);
             row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -3964,11 +3939,11 @@ public class MainActivity extends Activity {
 
             tvBandBadge.setVisibility(View.GONE);
             tvStatusBadge.setVisibility(View.GONE);
-            tvCityBtn.setVisibility(View.GONE);
-            tvAutoLogoBtn.setVisibility(View.GONE);
-            btnBatchLogos.setVisibility(View.GONE);
+            if (tvCityBtn != null) tvCityBtn.setVisibility(View.GONE);
+            if (tvAutoLogoBtn != null) tvAutoLogoBtn.setVisibility(View.GONE);
+            if (btnBatchLogos != null) btnBatchLogos.setVisibility(View.GONE);
             if (btnHomeFavs != null) btnHomeFavs.setVisibility(View.GONE);
-            btnScanAll.setVisibility(View.GONE);
+            if (btnScanAll != null) btnScanAll.setVisibility(View.GONE);
             if (btnClearStations != null) btnClearStations.setVisibility(View.GONE);
 
             fmHeroContainer.setVisibility(View.GONE);
@@ -3990,12 +3965,12 @@ public class MainActivity extends Activity {
             btnModeWeb.setTextColor(Color.parseColor("#2EE59D"));
 
             tvBandBadge.setVisibility(View.VISIBLE);
-            tvStatusBadge.setVisibility(View.VISIBLE);
-            tvCityBtn.setVisibility(View.VISIBLE);
-            tvAutoLogoBtn.setVisibility(View.VISIBLE);
-            btnBatchLogos.setVisibility(View.VISIBLE);
+            if (!ScreenOrientationHelper.isPortrait(this)) tvStatusBadge.setVisibility(View.VISIBLE);
+            if (tvCityBtn != null) tvCityBtn.setVisibility(View.VISIBLE);
+            if (tvAutoLogoBtn != null) tvAutoLogoBtn.setVisibility(View.VISIBLE);
+            if (btnBatchLogos != null) btnBatchLogos.setVisibility(View.VISIBLE);
             if (btnHomeFavs != null) btnHomeFavs.setVisibility(View.VISIBLE);
-            btnScanAll.setVisibility(View.VISIBLE);
+            if (btnScanAll != null) btnScanAll.setVisibility(View.VISIBLE);
             if (btnClearStations != null) btnClearStations.setVisibility(View.VISIBLE);
 
             fmHeroContainer.setVisibility(View.VISIBLE);
@@ -4367,6 +4342,7 @@ public class MainActivity extends Activity {
     }
 
     private void updateAutoLogoBadge() {
+        if (tvAutoLogoBtn == null) return;
         boolean on = logoManager.isAutoFetchEnabled();
         tvAutoLogoBtn.setText(on ? "Auto-Logo: ON" : "Auto-Logo: OFF");
         tvAutoLogoBtn.setBackground(makeRoundedBg(on ? "#0F2F24" : "#21262D", on ? "#238636" : "#30363D", 16, 1));
@@ -4374,6 +4350,7 @@ public class MainActivity extends Activity {
     }
 
     private void updateCityBadge() {
+        if (tvCityBtn == null) return;
         String c = logoManager.getCity(), s = logoManager.getState();
         String uf = LogoManager.extractBrazilianUf(s);
         String stateShort = !TextUtils.isEmpty(uf) ? uf : s;
@@ -4442,6 +4419,76 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(dpVal);
         v.setLayoutParams(lp);
+    }
+
+    private void openRadioMoreToolsModal() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D1117"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView ttl = new TextView(this);
+        ttl.setText("☰ MAIS FUNÇÕES — REGISCAR RÁDIO");
+        ttl.setTextColor(Color.parseColor("#00D4FF"));
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        ttl.setTypeface(null, Typeface.BOLD);
+        ttl.setPadding(0, 0, 0, dp(12));
+        box.addView(ttl);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        boolean autoOn = logoManager != null && logoManager.isAutoFetchEnabled();
+        String cityStr = logoManager != null && !TextUtils.isEmpty(logoManager.getCity()) ? logoManager.getCity() : "Auto";
+        int favCnt = presetStore != null ? presetStore.loadHomeFavorites().size() : 0;
+        int perPg = presetStore != null ? presetStore.getStationsPerPage() : 6;
+
+        final Object[][] items = new Object[][]{
+                {"📍 Cidade: " + cityStr, "#E6EDF3", new Runnable() { @Override public void run() { openCityDialog(); } }},
+                {autoOn ? "🎨 Auto-Logo: LIGADO" : "🎨 Auto-Logo: DESLIG.", autoOn ? "#3FB950" : "#8B949E", new Runnable() { @Override public void run() {
+                    logoManager.setAutoFetchEnabled(!logoManager.isAutoFetchEnabled());
+                    Toast.makeText(MainActivity.this, logoManager.isAutoFetchEnabled() ? "Auto-Logo LIGADO" : "Auto-Logo DESLIGADO", Toast.LENGTH_SHORT).show();
+                } }},
+                {"🖼 Baixar Todas Logos", "#58A6FF", new Runnable() { @Override public void run() {
+                    batchDownloadLogosForList(new ArrayList<>(stationList), isAmBand(currentBand));
+                } }},
+                {"★ Home (" + favCnt + "/6)", "#FFB74D", new Runnable() { @Override public void run() { openHomeFavoritesDialog(); } }},
+                {"📑 Rádios/Pág (" + perPg + ")", "#00D4FF", new Runnable() { @Override public void run() { openPageSizePickerDialog(); } }},
+                {"↕ Lista de Ordem", "#FFB74D", new Runnable() { @Override public void run() { openOrderManagerDialog(); } }},
+                {"💾 Backup / Restaurar", "#2EE59D", new Runnable() { @Override public void run() { openBackupRestoreDialog(); } }},
+                {"🗑 Apagar Rádios", "#F85149", new Runnable() { @Override public void run() { confirmClearAllStationsDialog(); } }},
+                {"⬆ Atualizações", "#00D4FF", new Runnable() { @Override public void run() { openUpdatesDialog(); } }}
+        };
+
+        for (int r = 0; r < 3; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(66));
+            if (r > 0) rlp.topMargin = dp(8);
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < 3; c++) {
+                int idx = r * 3 + c;
+                final String lbl = (String) items[idx][0];
+                final String fg = (String) items[idx][1];
+                final Runnable act = (Runnable) items[idx][2];
+                Button b = makeControlBtn(lbl, "#161B22", fg);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (c > 0) blp.leftMargin = dp(8);
+                b.setLayoutParams(blp);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        act.run();
+                    }
+                });
+                row.addView(b);
+            }
+            box.addView(row);
+        }
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .show();
     }
 
     private void openRadioDriveSafeOptionsDialog() {
