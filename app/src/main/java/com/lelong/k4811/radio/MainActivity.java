@@ -209,7 +209,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     currentRdsRt = rt == null ? "" : rt.trim();
-                    tvRdsText.setText(currentRdsRt.isEmpty() ? "Aguardando RDS / Toque na logo para buscar online" : currentRdsRt);
+                    updateRdsDisplay();
                 }
             });
         }
@@ -253,8 +253,9 @@ public class MainActivity extends Activity {
                 String rt = radioFeature.getRtMessage();
                 if (!TextUtils.isEmpty(rt)) {
                     currentRdsRt = rt.trim();
-                    tvRdsText.setText(currentRdsRt);
                 }
+                updateRdsDisplay();
+                scheduleRdsRefreshPoll();
             } catch (Exception e) {
                 tvLogoHint.setText("Erro ao ler RadioService: " + e.getMessage());
             }
@@ -1021,6 +1022,65 @@ public class MainActivity extends Activity {
             }
         }
         highlightActiveStation(freqDisp);
+        updateRdsDisplay();
+    }
+
+    private final Runnable rdsPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isBound && radioFeature != null) {
+                try {
+                    String rt = radioFeature.getRtMessage();
+                    String cleanRt = rt == null ? "" : rt.trim();
+                    if (!cleanRt.equals(currentRdsRt)) {
+                        currentRdsRt = cleanRt;
+                        updateRdsDisplay();
+                    }
+                    Frequency cur = radioFeature.getCurrentFrequency();
+                    if (cur != null && cur.getPSName() != null) {
+                        String ps = cur.getPSName().trim();
+                        if (!ps.isEmpty() && !ps.equals(currentRdsPs)) {
+                            currentRdsPs = ps;
+                            tvStationName.setText(ps);
+                            updateRdsDisplay();
+                        }
+                    }
+                    boolean st = radioFeature.isHasStrero();
+                    if (st != hasStereoSignal) {
+                        hasStereoSignal = st;
+                        updateStatusBadge();
+                        updateRdsDisplay();
+                    }
+                } catch (Exception ignored) {}
+            }
+            uiHandler.postDelayed(this, 3000L);
+        }
+    };
+
+    private void scheduleRdsRefreshPoll() {
+        uiHandler.removeCallbacks(rdsPollRunnable);
+        uiHandler.postDelayed(rdsPollRunnable, 2000L);
+    }
+
+    private void updateRdsDisplay() {
+        if (tvRdsText == null) return;
+        boolean am = isAmBand(currentBand);
+        if (!TextUtils.isEmpty(currentRdsRt)) {
+            tvRdsText.setText("RDS: " + currentRdsRt);
+            tvRdsText.setTextColor(Color.parseColor("#7DD3FC"));
+            return;
+        }
+        if (!TextUtils.isEmpty(currentRdsPs)) {
+            tvRdsText.setText("RDS: " + currentRdsPs + (hasStereoSignal ? " • Estéreo" : ""));
+            tvRdsText.setTextColor(Color.parseColor("#93C5FD"));
+            return;
+        }
+        String city = logoManager != null ? logoManager.getCity() : "";
+        String mode = am ? "Sinal AM" : (hasStereoSignal ? "FM Estéreo" : "Sinal FM");
+        String freqDisp = formatFreq(am, currentFreqRaw);
+        String suffix = !TextUtils.isEmpty(city) ? (" • " + city) : (" • " + getBandName(currentBand) + " " + freqDisp + (am ? " kHz" : " MHz"));
+        tvRdsText.setText(mode + suffix);
+        tvRdsText.setTextColor(Color.parseColor("#8B949E"));
     }
 
     private void triggerAutoLogoFetch(final boolean isAm, final String freqDisp, final String rdsPs, final String key) {
@@ -2725,7 +2785,7 @@ public class MainActivity extends Activity {
         rightCol.addView(tvStationName);
 
         tvRdsText = new TextView(this);
-        tvRdsText.setText("Aguardando RDS...");
+        tvRdsText.setText("Sinal FM");
         tvRdsText.setTextColor(Color.parseColor("#8B949E"));
         tvRdsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tvRdsText.setSingleLine(true);
