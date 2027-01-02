@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private UpdateManager updateManager;
     private WebRadioManager webRadioManager;
     private RadioFeature radioFeature;
+    private FytRadioBridge fytBridge;
     private boolean isBound = false;
 
     // Mode toggle: false = FM/AM Hardware, true = Online Web Radio Brasil
@@ -455,6 +456,9 @@ public class MainActivity extends Activity {
 
     private void activateArmMediaAudioSource() {
         try {
+            if (fytBridge != null && fytBridge.isConnected()) {
+                fytBridge.activateAndroidAudioSource();
+            }
             Intent src = new Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE");
             src.putExtra("extra_source_id", (byte) 0);
             sendBroadcast(src);
@@ -469,6 +473,9 @@ public class MainActivity extends Activity {
 
     private void activateRadioAudioSource() {
         try {
+            if (fytBridge != null && fytBridge.isConnected()) {
+                fytBridge.activateRadioSource();
+            }
             // Switch K4811 NWD MCU hardware audio mux from ARM (Spotify/YouTube) back to FM/AM Radio (source_id = 4)
             Intent src = new Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE");
             src.putExtra("extra_source_id", (byte) 4);
@@ -487,6 +494,10 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         cancelScanTimers();
         stopWebPlayer();
+        if (fytBridge != null) {
+            try { fytBridge.stop(); } catch (Exception ignored) {}
+            fytBridge = null;
+        }
         try { unregisterReceiver(nwdBroadcastReceiver); } catch (Exception ignored) {}
         if (isBound) {
             try { if (radioFeature != null) radioFeature.unRegistCallback(radioCallback); } catch (Exception ignored) {}
@@ -539,6 +550,43 @@ public class MainActivity extends Activity {
     }
 
     private void bindNwdRadioService() {
+        if (FytRadioBridge.isFytPlatform(this)) {
+            fytBridge = new FytRadioBridge(this, new FytRadioBridge.Listener() {
+                @Override public void onFytConnected(boolean connected) {
+                    updateStatusBadge();
+                    updateToggleButtons();
+                    if (connected) {
+                        tvLogoHint.setText("Central FYT/SYU conectada! Rádio FM/AM nativo pronto.");
+                    }
+                }
+                @Override public void onFytFrequency(boolean isAm, int freqRaw, String psName) {
+                    byte b = isAm ? (byte) 3 : (byte) 0;
+                    applyFrequencyUpdate(b, freqRaw, psName);
+                }
+                @Override public void onFytRdsText(String rtText) {
+                    currentRdsRt = rtText == null ? "" : rtText.trim();
+                    updateRdsDisplay();
+                }
+                @Override public void onFytStereoLoc(boolean stereo, boolean loc) {
+                    hasStereoSignal = stereo;
+                    isLocOn = loc;
+                    updateStatusBadge();
+                    updateRdsDisplay();
+                }
+                @Override public void onFytScanState(int state) {
+                    if (isFullScanning) {
+                        if (state != 0) {
+                            sawScanActiveState = true;
+                            tvLogoHint.setText("Escaneando emissoras FYT... (" + scannedStations.size() + " encontradas)");
+                        } else if (sawScanActiveState) {
+                            scheduleIdleScanFinish(1500);
+                        }
+                    }
+                }
+            });
+            fytBridge.start();
+            return;
+        }
         try {
             Intent intent = new Intent("com.nwd.radio.service.ACTION_RADIO_SERVICE");
             intent.setComponent(new ComponentName("com.nwd.radio.service", "com.nwd.radio.service.RadioService"));
@@ -797,6 +845,10 @@ public class MainActivity extends Activity {
                 + (scanBandIsAm ? "AM" : "FM") + "...");
         Toast.makeText(this, "Buscando todas as rádios disponíveis agora...", Toast.LENGTH_SHORT).show();
 
+        if (fytBridge != null && fytBridge.isConnected()) {
+            fytBridge.startAutoSearch();
+            return;
+        }
         try {
             radioFeature.AMS();
         } catch (Exception e) {
@@ -2507,7 +2559,9 @@ public class MainActivity extends Activity {
         int raw = parseDisplayToRaw(am, freqDisp);
         currentFreqRaw = raw;
         currentRdsPs = "";
-        if (radioFeature != null) {
+        if (fytBridge != null && fytBridge.isConnected()) {
+            fytBridge.setFrequency(raw, am);
+        } else if (radioFeature != null) {
             try {
                 // param3 = 0 tunes directly to the exact frequency in NWD RadioService protocol
                 radioFeature.setCurrentFrequency(raw, currentBand, 0);
@@ -2527,13 +2581,20 @@ public class MainActivity extends Activity {
         if (next < min) next = max;
         currentFreqRaw = next;
         currentRdsPs = "";
-        if (radioFeature != null) {
+        if (fytBridge != null && fytBridge.isConnected()) {
+            fytBridge.setFrequency(next, am);
+        } else if (radioFeature != null) {
             try { radioFeature.setCurrentFrequency(next, currentBand, 0); } catch (Exception ignored) {}
         }
         refreshCurrentStationUi(true);
     }
 
     private void doSeek(boolean up) {
+        if (fytBridge != null && fytBridge.isConnected()) {
+            fytBridge.seek(up);
+            tvLogoHint.setText(up ? "Buscando próxima emissora..." : "Buscando emissora anterior...");
+            return;
+        }
         if (radioFeature != null) {
             try {
                 radioFeature.seek(up);
@@ -2545,6 +2606,10 @@ public class MainActivity extends Activity {
     }
 
     private void doChangeBand() {
+        if (fytBridge != null && fytBridge.isConnected()) {
+            fytBridge.changeBand();
+            return;
+        }
         if (radioFeature != null) {
             try { radioFeature.changeBand(); return; } catch (Exception ignored) {}
         }
@@ -4492,7 +4557,11 @@ public class MainActivity extends Activity {
     }
 
     private void updateStatusBadge() {
-        if (isBound && radioFeature != null) {
+        if (fytBridge != null && fytBridge.isConnected()) {
+            tvStatusBadge.setText(hasStereoSignal ? "FYT/SYU • STEREO" : "FYT/SYU Conectado");
+            tvStatusBadge.setBackground(makeRoundedBg("#0F2F24", "#238636", 16, 1));
+            tvStatusBadge.setTextColor(Color.parseColor("#3FB950"));
+        } else if (isBound && radioFeature != null) {
             tvStatusBadge.setText(hasStereoSignal ? "K4811 • STEREO" : "K4811 Conectado");
             tvStatusBadge.setBackground(makeRoundedBg("#0F2F24", "#238636", 16, 1));
             tvStatusBadge.setTextColor(Color.parseColor("#3FB950"));
@@ -4676,12 +4745,14 @@ public class MainActivity extends Activity {
                 {"🔢 Digitar Frequência (Teclado)", "#2EE59D", new Runnable() { @Override public void run() { openDirectFrequencyKeypad(); } }},
                 {isLocOn ? "📡 LOC (Local): LIGADO" : "📡 LOC (Local): DESLIGADO", isLocOn ? "#2EE59D" : "#E6EDF3", new Runnable() { @Override public void run() {
                     isLocOn = !isLocOn;
-                    if (radioFeature != null) { try { radioFeature.setNearOn(isLocOn); } catch (Exception ignored) {} }
+                    if (fytBridge != null && fytBridge.isConnected()) fytBridge.setLoc(isLocOn);
+                    else if (radioFeature != null) { try { radioFeature.setNearOn(isLocOn); } catch (Exception ignored) {} }
                     Toast.makeText(MainActivity.this, isLocOn ? "LOC ligado" : "LOC desligado", Toast.LENGTH_SHORT).show();
                 } }},
                 {isStereoOn ? "🎧 ST (Estéreo): LIGADO" : "🎧 ST (Estéreo): MONO", isStereoOn ? "#00D4FF" : "#E6EDF3", new Runnable() { @Override public void run() {
                     isStereoOn = !isStereoOn;
-                    if (radioFeature != null) { try { radioFeature.setStreroOn(isStereoOn); } catch (Exception ignored) {} }
+                    if (fytBridge != null && fytBridge.isConnected()) fytBridge.setStereo(isStereoOn);
+                    else if (radioFeature != null) { try { radioFeature.setStreroOn(isStereoOn); } catch (Exception ignored) {} }
                     Toast.makeText(MainActivity.this, isStereoOn ? "Estéreo ligado" : "Modo Mono", Toast.LENGTH_SHORT).show();
                 } }},
                 {"★ 6 Favoritas da Tela Principal", "#FFB74D", new Runnable() { @Override public void run() { openHomeFavoritesDialog(); } }},
